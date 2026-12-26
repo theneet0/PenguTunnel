@@ -1,36 +1,20 @@
 #!/usr/bin/env bash
-# Pengu menu 5.4.0; pinned core 6.2.1 offline-1 / reviewed data-plane fix
+# PenguTunnel v9.0.6 Linux amd64 / menu 10.0.7
 BUNDLE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P || echo "/root/pengutunnel")"
-OFFLINE_SHA256="b58e38316553b2fb06bbaeab050f07505e2aa93c563008b4665a6b34e77537f3"
+OFFLINE_SHA256="0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b"
 [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]] || { echo "Linux amd64 is required." >&2; exit 1; }
 command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required." >&2; exit 1; }
 set -o pipefail
 
-SCRIPT_VERSION="5.4.0"
+SCRIPT_VERSION="10.0.7"
 INSTALL_DIR="/root/pengutunnel"          # core + configs + logs all live here
 BIN_PATH="/root/pengutunnel/pengutunnel" # the core binary
 SERVICE_DIR="/etc/systemd/system"
-DOMAIN="${DOMAIN:-pg.pengucloud.net}"
-DOMAIN_MIRROR="${DOMAIN_MIRROR:-pg-ir.pengucloud.net}"
-DOMAIN_OLD="validate.pengucloud.net"
-DOMAIN_MIRROR_OLD="validate-ir.pengucloud.net"
-DL_PORT="${DL_PORT:-2096}"
-SELF_URL="https://${DOMAIN}:${DL_PORT}/install.sh"
-SELF_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/install.sh"
-# Core file per CPU: x86_64 keeps the plain name, arm64 servers get the -arm64 file.
-case "$(uname -m)" in
-  x86_64|amd64) CORE_SUF="" ;;
-  aarch64|arm64) CORE_SUF="-arm64" ;;
-  *) CORE_SUF="unsupported" ;;
-esac
-CORE_URL="${CORE_URL:-https://${DOMAIN}:${DL_PORT}/pengutunnel${CORE_SUF}}"
-CORE_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/pengutunnel${CORE_SUF}"
-
 if [[ -t 1 ]]; then
   R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[36m'; M=$'\e[35m'; W=$'\e[1;37m'; D=$'\e[2m'; N=$'\e[0m'
 else R=""; G=""; Y=""; B=""; M=""; W=""; D=""; N=""; fi
 ok(){ echo "${G}[ok]${N} $*"; }
-warn(){ echo "${Y}[!]${N} $*"; }
+warn(){ echo "${Y}[!]${N} $*" >&2; }
 err(){ echo "${R}[x]${N} $*" >&2; }
 hr(){ echo "${D}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${N}"; }
 pause(){ read -rp "$(echo "${D}press enter...${N}")" _; }
@@ -47,7 +31,31 @@ _tr_type(){ sed -n 's/^ *type *= *"\{0,1\}\([A-Za-z0-9_]*\)"\{0,1\}.*/\1/p' "$1"
 # variants): its ban sync rides in-band, with no tun device and no public port.
 _is_l4(){ case "$(_tr_type "$1")" in tcpfwd|tcpmux|tls|ws|wss|xhttp|xhttps) return 0;; *) return 1;; esac; }
 # the peer's IP as the config knows it: ipx dst_ip, else transport remote (port stripped).
-_peer_ip(){ sed -n -e 's/^ *dst_ip *= *"\([^"]*\)".*/\1/p' -e 's/^ *remote *= *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1 | sed 's/:[0-9]*$//'; }
+# Accept ss endpoints, remote host:port and bare dst_ip literals.
+# A bare IPv6 address may end in a decimal hextet. Never strip it.
+_peer_host(){
+  sed -E -e 's/^\[([^]]+)\](:[0-9]+)?$/\1/' -e 't mapped' \
+    -e 's/^([^:]+):[0-9]+$/\1/' -e ':mapped' \
+    -e 's/^::[fF]{4}:(([0-9]{1,3}\.){3}[0-9]{1,3})$/\1/'
+}
+_peer_ip(){ sed -n -e 's/^ *dst_ip *= *"\([^"]*\)".*/\1/p' -e 's/^ *remote *= *"\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1 | _peer_host; }
+# an IPv6 address, without brackets: hex groups and colons (an IPv4 tail is allowed), two colons at least
+is_ipv6(){ [[ ${#1} -le 45 && "$1" == *:*:* && "$1" != *:::* && "$1" =~ ^[0-9A-Fa-f:.]+$ ]]; }
+# what was typed for an address, without the brackets some put around an IPv6 address
+unbracket(){ local v="$1"; v="${v#[}"; v="${v%]}"; printf '%s' "$v"; }
+# host:port as the core reads it: an IPv6 address goes in brackets
+hostport(){ if is_ipv6 "$1"; then printf '[%s]:%s' "$1" "$2"; else printf '%s:%s' "$1" "$2"; fi; }
+# said once after an IPv6 address was given for the other server
+ipv6_note(){
+  echo "  ${D}IPv6 between the two servers: the license is still checked for the Iran server's public${N}"
+  echo "  ${D}IPv4, so the Iran server must also reach the internet over IPv4. Needs core v6.3.0 or${N}"
+  echo "  ${D}newer on BOTH servers.${N}"
+  core_at_least v6.3.0 || echo "  ${Y}[!]${N} the core on THIS server is older than v6.3.0 - update it (menu: update core) before using IPv6"
+  # a tun tunnel: the IPv6 header is 20 bytes bigger than the IPv4 one
+  if [[ "${1:-}" == tun && "${mtu:-1380}" =~ ^[0-9]+$ ]] && (( ${mtu:-1380} > 1420 )); then
+    echo "  ${Y}[!]${N} tun MTU ${mtu} is too big over IPv6 (20 bytes less fit: 1420 at most) - type b to go back and lower it"
+  fi
+}
 
 ask_yn(){
   local p="$1" d="${2:-}" a
@@ -97,31 +105,119 @@ detect_cpu_mem(){
 
 need_root(){ [[ $EUID -eq 0 ]] || { err "run as root"; exit 1; }; }
 
-olddom(){ local u="${1//$DOMAIN_MIRROR/$DOMAIN_MIRROR_OLD}"; echo "${u//$DOMAIN/$DOMAIN_OLD}"; }
-fetch2(){
-  curl -fsSL --connect-timeout 2 "$1" -o "$3" 2>/dev/null && return 0
-  curl -fsSL --connect-timeout 6 "$2" -o "$3" 2>/dev/null && return 0
-  curl -fsSL --connect-timeout 6 "$(olddom "$2")" -o "$3" 2>/dev/null && return 0
-  curl -fsSL --connect-timeout 6 "$(olddom "$1")" -o "$3"
-}
-
-VERSION_URL="https://${DOMAIN}:${DL_PORT}/version"
-VERSION_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/version"
-WHOAMI_URL="https://${DOMAIN}:${DL_PORT}/whoami"
-WHOAMI_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/whoami"
 SYS_IP=""; SYS_IP6=""; SYS_LOC=""; SYS_DC=""; CORE_LATEST=""
-core_version(){ [[ -x "$BIN_PATH" ]] && "$BIN_PATH" -version 2>/dev/null | awk '{print $2}' || echo ""; }
-CORE_VER=""; CORE_VER_KEY="-"
-refresh_core_version(){ local k; k="$(stat -c '%Y-%s' "$BIN_PATH" 2>/dev/null)"; [[ "$k" == "$CORE_VER_KEY" ]] && return 0; CORE_VER_KEY="$k"; CORE_VER="$(core_version)"; }
+core_version(){
+  local line bin="${1:-$BIN_PATH}"
+  [[ -x "$bin" ]] || return 1
+  line="$(timeout 5 "$bin" -version 2>/dev/null)" || return 1
+  [[ "$line" =~ ^pengutunnel[[:space:]]+([a-zA-Z0-9._+-]+)$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+CORE_VER=""; CORE_VER_KEY="-"; SYS_CORE_PID=""; CORE_FAILED_KEY=""
+refresh_core_version(){
+  local fingerprint
+  if [[ ! -x "$BIN_PATH" ]] || ! fingerprint="$(stat -Lc '%d:%i:%s:%y:%z' "$BIN_PATH" 2>/dev/null)"; then
+    CORE_VER=""; CORE_VER_KEY="-"; return 0
+  fi
+  if [[ "$fingerprint" == "$CORE_VER_KEY" && -n "$CORE_VER" ]]; then return 0; fi
+  if [[ "$fingerprint" != "$CORE_VER_KEY" ]]; then CORE_VER=""; fi
+  CORE_VER_KEY="$fingerprint"
+  if [[ "${1:-}" == banner && -d "$SYS_SESSION" ]]; then
+    [[ -z "$SYS_CORE_PID" ]] || return 0
+    [[ "$CORE_FAILED_KEY" != "$fingerprint" ]] || return 0
+    CORE_VER=""
+    (umask 077; refresh_core_version; printf '%s|%s\n' "$CORE_VER_KEY" "$CORE_VER" > "$SYS_SESSION/checked") </dev/null >/dev/null 2>&1 &
+    SYS_CORE_PID=$!
+    return 0
+  fi
+  CORE_VER="$(core_version)" || { CORE_VER=""; return 0; }
+}
 core_at_least(){ refresh_core_version; [[ -n "$CORE_VER" && "$(printf '%s\n%s\n' "$1" "$CORE_VER" | sort -V | head -1)" == "$1" ]]; }
 
+display_value(){
+  case "$1" in ""|null) echo "Unavailable" ;; *) printf '%s\n' "$1" ;; esac
+}
+# Resolve the local source without sending packets. A public address on the
+# selected route takes precedence over the address seen by an outbound proxy.
+SYS_SESSION=""
+SYS_GEO_PID=""; SYS_VERSION_PID=""
+route_source(){
+  ip -o "-$1" route get "$2" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}'
+}
+collect_sysinfo(){
+  local checked version
+  if [[ -n "$SYS_CORE_PID" ]] && ! kill -0 "$SYS_CORE_PID" 2>/dev/null; then
+    SYS_CORE_PID=""
+    if [[ -s "$SYS_SESSION/checked" ]] && IFS='|' read -r checked version < "$SYS_SESSION/checked" && [[ "$checked" == "$CORE_VER_KEY" ]]; then
+      if [[ -n "$version" ]]; then CORE_VER="$version"; else CORE_FAILED_KEY="$checked"; fi
+    fi
+  fi
+}
+cleanup_sysinfo(){
+  [[ -n "$SYS_SESSION" ]] || return 0
+  rm -f -- "$SYS_SESSION/public" "$SYS_SESSION/version" "$SYS_SESSION/checked" "$SYS_SESSION/network"
+  rmdir -- "$SYS_SESSION" 2>/dev/null || :
+}
 load_sysinfo(){
   SYS_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1);exit}}')"
   SYS_IP6="$(ip -6 -o addr show scope global 2>/dev/null | awk 'NR==1 {split($4,a,"/");print a[1]}')"
-  SYS_LOC="local"; SYS_DC="offline"; CORE_LATEST="v6.2.1"
+  SYS_LOC="local"; SYS_DC="offline"; CORE_LATEST="v9.0.6"
+  SYS_SESSION="$(mktemp -d "${TMPDIR:-/tmp}/pengu-info.XXXXXXXX")" || return 0
+  trap cleanup_sysinfo EXIT
+}
+
+# Measure the visible cells of a menu line, including in a byte-oriented locale.
+menu_text(){
+  local sgr=$'\e''\[[0-9;]*m'
+  plain="${1//═/=}"
+  while [[ "$plain" =~ $sgr ]]; do plain="${plain/"${BASH_REMATCH[0]}"/}"; done
+}
+
+banner_info(){
+  local ci="$CORE_VER" cols="${1:-0}" i plain
+  local cver="not installed" state="${R}Not installed${N}"
+  if [[ -n "$SYS_CORE_PID" ]]; then
+    cver="Checking..."; state="${Y}Checking...${N}"
+  elif [[ -e "$BIN_PATH" ]]; then
+    cver="unavailable"
+    state="${R}Cannot run core. Use menu 6 to reinstall.${N}"
+  fi
+  if [[ -n "$ci" ]]; then
+    cver="$ci"; state="${G}Installed${N}"
+    if [[ "$CORE_LATEST" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && ! core_at_least "$CORE_LATEST"; then
+      cver="${ci} ${Y}(update: ${CORE_LATEST})${N}"
+      if (( cols > 0 && cols <= 29 + ${#ci} + ${#CORE_LATEST} )); then cver="${ci} ${Y}-> ${CORE_LATEST}${N}"; fi
+    fi
+  fi
+
+  BANNER_INFO=(
+    "  ${G}Core Version:${N}   ${B}${cver}${N}"
+    "${Y}═══════════════════════════════════════════${N}"
+    "  ${B}IPv4:${N}       ${M}$(display_value "$SYS_IP")${N}"
+    "  ${B}IPv6:${N}       ${M}$(display_value "$SYS_IP6")${N}"
+    "  ${B}Location:${N}   ${M}$(display_value "${SYS_LOC:-${SYS_GEO_PID:+Loading...}}")${N}"
+    "  ${B}Datacenter:${N} ${M}$(display_value "${SYS_DC:-${SYS_GEO_PID:+Loading...}}")${N}"
+    "  ${B}pengutunnel Core:${N} $state"
+  )
+  # Keep changing lines on one row. The fixed IPv6 and separator may wrap.
+  if (( cols >= 30 )); then
+    for i in 0 2 4 5 6; do
+      menu_text "${BANNER_INFO[i]}"
+      if (( ${#plain} >= cols )); then BANNER_INFO[i]="${plain:0:cols-4}..."; fi
+    done
+  fi
 }
 
 banner(){
+  collect_sysinfo
+  refresh_core_version banner
+  banner_info "${1:-0}"
+  local sep="${Y}═══════════════════════════════════════════${N}"
+  BANNER_TAIL=(
+    "  ${B}Auto core update:${N} ${2:-$(au_status)}"
+    "  ${B}Tunnels:${N} ${W}$(count_tunnels)${N}"
+    "$sep"
+  )
   clear 2>/dev/null || true
   echo "${B}${W}"
   cat <<'ART'
@@ -132,27 +228,8 @@ banner(){
 /_/    \____/ /_/  \__,_/_/ /_/_/ /_/\___/_/
 ART
   echo "${N}"
-  local sep="${Y}═══════════════════════════════════════════${N}"
-
-  refresh_core_version; local ci="$CORE_VER"
-  local cver="not installed"
-  if [[ -n "$ci" ]]; then
-    cver="$ci"
-    [[ -n "$CORE_LATEST" && "$ci" != "$CORE_LATEST" ]] && cver="${ci} ${Y}(update: ${CORE_LATEST})${N}"
-  fi
-
   echo "  ${G}Script Version:${N} ${B}v${SCRIPT_VERSION}${N}"
-  echo "  ${G}Core Version:${N}   ${B}${cver}${N}"
-  echo "$sep"
-  echo "  ${B}IPv4:${N}       ${M}${SYS_IP:-null}${N}"
-  echo "  ${B}IPv6:${N}       ${M}${SYS_IP6:-null}${N}"
-  echo "  ${B}Location:${N}   ${M}${SYS_LOC:-null}${N}"
-  echo "  ${B}Datacenter:${N} ${M}${SYS_DC:-null}${N}"
-  echo "  ${W}Patched By @CyberPatcher${N}"
-  echo "  ${B}pengutunnel Core:${N} $([[ -x "$BIN_PATH" ]] && echo "${G}Installed${N}" || echo "${R}Not installed${N}")"
-  echo "  ${B}Auto core update:${N} $(au_enabled && echo "${G}ON${N}" || echo "${R}OFF${N}")"
-  echo "  ${B}Tunnels:${N} ${W}$(count_tunnels)${N}"
-  echo "$sep"
+  printf '%s\n' "${BANNER_INFO[@]}" "${BANNER_TAIL[@]}"
 }
 
 count_tunnels(){ ls "${SERVICE_DIR}"/pengutunnel-*.service 2>/dev/null | wc -l; }
@@ -160,7 +237,34 @@ list_ids(){ for f in "${SERVICE_DIR}"/pengutunnel-*.service; do [[ -e "$f" ]] ||
 conf_of(){ [[ -f "${INSTALL_DIR}/$1.toml" ]] && echo "${INSTALL_DIR}/$1.toml" || echo "${INSTALL_DIR}/$1.yaml"; }
 log_of(){ echo "${INSTALL_DIR}/$1.log"; }
 svc_of(){ echo "pengutunnel-$1"; }
-rm_icmp_rule(){ command -v iptables >/dev/null 2>&1 || return 0; local r; iptables -w 5 -S OUTPUT 2>/dev/null | grep -E "pengutunnel-icmp:$1(\"| |$)" | sed 's/^-A /-D /' | while read -r r; do eval "iptables -w 5 $r" 2>/dev/null; done; }
+rm_icmp_rule(){
+  local id="$1" tool rules line i failed=0
+  local -a args
+  for tool in iptables ip6tables; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    if ! rules="$("$tool" -w 5 -S OUTPUT 2>/dev/null)"; then
+      warn "Could not read $tool OUTPUT rules for $id. Check firewall permissions."
+      failed=1
+      continue
+    fi
+    # The core normally removes its own guard on exit. No match is success.
+    while IFS= read -r line; do
+      [[ "$line" == '-A OUTPUT '* ]] || continue
+      [[ " $line " == *" --comment pengutunnel-icmp:$id "* || " $line " == *" --comment \"pengutunnel-icmp:$id\" "* ]] || continue
+      # The core creates single-word arguments. Never evaluate firewall text.
+      read -r -a args <<< "$line"
+      for i in "${!args[@]}"; do
+        args[i]="${args[i]%\"}"
+        args[i]="${args[i]#\"}"
+      done
+      if ! "$tool" -w 5 -D "${args[@]:1}" 2>/dev/null; then
+        warn "Could not remove an ICMP rule for $id. Check $tool -S OUTPUT."
+        failed=1
+      fi
+    done <<< "$rules"
+  done
+  return "$failed"
+}
 
 view_logs(){
   local id="$1" svc="$2" lf; lf="$(log_of "$id")"
@@ -171,7 +275,7 @@ view_logs(){
     tail -n 100 -F "$lf" 2>/dev/null
     trap - INT
   else
-    journalctl -u "$svc" -n 80 --no-pager 2>/dev/null || warn "no log yet"
+    journalctl -u "$svc" -n 80 --no-pager 2>/dev/null || warn "Could not read the journal. Check the service name and journal permissions."
     pause
   fi
 }
@@ -180,7 +284,6 @@ install_prereqs(){
   if command -v apt-get >/dev/null 2>&1; then
     local miss=()
     command -v curl >/dev/null 2>&1 || miss+=(curl)
-    command -v gzip >/dev/null 2>&1 || miss+=(gzip)
     command -v tar  >/dev/null 2>&1 || miss+=(tar)
     command -v ip   >/dev/null 2>&1 || miss+=(iproute2)
     command -v nft  >/dev/null 2>&1 || miss+=(nftables)
@@ -192,7 +295,6 @@ install_prereqs(){
   elif command -v yum >/dev/null 2>&1; then
     local miss=()
     command -v curl >/dev/null 2>&1 || miss+=(curl)
-    command -v gzip >/dev/null 2>&1 || miss+=(gzip)
     command -v tar  >/dev/null 2>&1 || miss+=(tar)
     command -v ip   >/dev/null 2>&1 || miss+=(iproute)
     command -v nft  >/dev/null 2>&1 || miss+=(nftables)
@@ -218,136 +320,81 @@ ensure_nft(){
 }
 any_udp_forward(){ local id; for id in $(list_ids); do grep -q "\"udp/" "$(conf_of "$id")" 2>/dev/null && return 0; done; return 1; }
 
+# Probe a candidate on the target filesystem before replacing a working core.
 replace_bin(){
-  mkdir -p "$INSTALL_DIR"
-  cp -f "$1" "${BIN_PATH}.new" && chmod +x "${BIN_PATH}.new" && mv -f "${BIN_PATH}.new" "$BIN_PATH"
+  local candidate version expected="${2:-}"
+  mkdir -p "$INSTALL_DIR" || return 1
+  candidate="$(mktemp "$INSTALL_DIR/.pengutunnel.XXXXXX")" || return 1
+  if cp -f "$1" "$candidate" && chmod 755 "$candidate" &&
+     version="$(core_version "$candidate")" &&
+     [[ -z "$expected" || "$version" == "$expected" ]] &&
+     mv -fT "$candidate" "$BIN_PATH"; then
+    CORE_VER_KEY="$(stat -Lc '%d:%i:%s:%y:%z' "$BIN_PATH" 2>/dev/null)" || CORE_VER_KEY="-"
+    CORE_VER="$version"
+    return 0
+  fi
+  rm -f -- "$candidate"
+  return 1
 }
 
+verify_core(){
+  [[ -f "$1" && "$(sha256sum "$1" | awk '{print $1}')" == "$OFFLINE_SHA256" ]]
+}
+
+# A standalone installer can recover the matching core from this repository.
+fetch_bundle_core(){
+  local raw="https://raw.githubusercontent.com/theneet0/PenguTunnel/v9.0.6"
+  local cdn="https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6"
+  local rel="https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6"
+  local proxy="https://gh-proxy.com/$raw" mirror="${PENGU_MIRROR:-}" base tmp
+  local -a urls
+  if [[ -z "$mirror" && -r "$INSTALL_DIR/.mirror" ]]; then read -r mirror < "$INSTALL_DIR/.mirror"; fi
+  case "$mirror" in
+    iran|ghproxy) urls=("$proxy" "$cdn" "$rel" "$raw") ;;
+    cdn|jsdelivr) urls=("$cdn" "$proxy" "$rel" "$raw") ;;
+    *) urls=("$rel" "$raw" "$cdn" "$proxy") ;;
+  esac
+  tmp="$(mktemp -d)" || return 1
+  for base in "${urls[@]}"; do
+    if curl -fsSL --connect-timeout 6 --max-time 300 "$base/pengutunnel.gz" -o "$tmp/core.gz" &&
+       gzip -dc "$tmp/core.gz" > "$tmp/core" && verify_core "$tmp/core" && install_core "$tmp/core"; then
+      rm -f "$tmp/core" "$tmp/core.gz"; rmdir "$tmp"; return 0
+    fi
+  done
+  rm -f "$tmp/core" "$tmp/core.gz"; rmdir "$tmp"
+  err "No verified download. Place the v9.0.6 binary beside install.sh or rerun run.sh."
+  return 1
+}
+
+
 install_core(){
-  local source="$BUNDLE_DIR/pengutunnel" actual
-  if [[ ! -f "$source" ]]; then
-    if [[ -x "$BIN_PATH" && "$(sha256sum "$BIN_PATH" 2>/dev/null | awk '{print $1}')" == "$OFFLINE_SHA256" ]]; then
-      ok "offline core already installed: $(core_version) — Patched By @CyberPatcher"
-      return 0
-    fi
-    mkdir -p "$INSTALL_DIR" || return 1
-    local mirror="${PENGU_MIRROR:-}"
-    if [[ -z "$mirror" && -f "${INSTALL_DIR}/.mirror" ]]; then
-      mirror="$(cat "${INSTALL_DIR}/.mirror" 2>/dev/null | tr -d ' \r\n' || true)"
-    fi
-    echo "Core binary not found in bundle dir. Downloading PenguTunnel v6.2.1 core..."
-    local urls=()
-    case "$mirror" in
-      cdn|jsdelivr)
-        urls=(
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel.gz"
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel"
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel.gz"
-          "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel"
-          "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-        )
-        ;;
-      iran|ghproxy)
-        urls=(
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel.gz"
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel"
-          "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel.gz"
-          "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel"
-          "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel"
-        )
-        ;;
-      *)
-        urls=(
-          "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel.gz"
-          "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel"
-          "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
-          "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel.gz"
-          "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel"
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
-          "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-          "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-        )
-        ;;
-    esac
-    local dl_ok=0
-    for u in "${urls[@]}"; do
-      echo "Fetching core: $u ..."
-      rm -f "${BIN_PATH}.new"
-      if command -v curl >/dev/null 2>&1; then
-        if [[ -t 1 || -t 2 ]]; then
-          curl -fL --connect-timeout 6 --max-time 300 --retry 2 --progress-bar "$u" -o "${BIN_PATH}.new" || true
-        else
-          curl -fsSL --connect-timeout 6 --max-time 300 --retry 2 "$u" -o "${BIN_PATH}.new" || true
-        fi
-      elif command -v wget >/dev/null 2>&1; then
-        if [[ -t 1 || -t 2 ]]; then
-          wget -q --show-progress --connect-timeout=6 --timeout=300 --tries=2 "$u" -O "${BIN_PATH}.new" || true
-        else
-          wget -q --connect-timeout=6 --timeout=300 --tries=2 "$u" -O "${BIN_PATH}.new" || true
-        fi
-      fi
-      if [[ -f "${BIN_PATH}.new" ]]; then
-        if [[ "$u" == *.gz ]]; then
-          if command -v gzip >/dev/null 2>&1; then
-            gzip -dc "${BIN_PATH}.new" > "${BIN_PATH}.new.dec" 2>/dev/null && mv -f "${BIN_PATH}.new.dec" "${BIN_PATH}.new" || true
-          fi
-        fi
-        actual="$(sha256sum "${BIN_PATH}.new" 2>/dev/null | awk '{print $1}')"
-        if [[ "$actual" == "$OFFLINE_SHA256" ]]; then
-          chmod +x "${BIN_PATH}.new"
-          mv -f "${BIN_PATH}.new" "$BIN_PATH"
-          dl_ok=1
-          break
-        else
-          rm -f "${BIN_PATH}.new"
-        fi
-      fi
-    done
-    if [[ $dl_ok -eq 1 ]]; then
-      ok "offline core installed: $(core_version) — Patched By @CyberPatcher"
-      return 0
-    fi
-    err "Keep install.sh beside the bundled pengutunnel binary or check internet access."; return 1
+  local source="${1:-$BUNDLE_DIR/pengutunnel}"
+  if ! verify_core "$source"; then
+    if verify_core "$BIN_PATH"; then chmod 755 "$BIN_PATH"; return; fi
+    err "Missing or incorrect bundle. Keep install.sh next to the v9.0.6 core or rerun run.sh."
+    return 1
   fi
-  actual="$(sha256sum "$source" | awk '{print $1}')"
-  [[ "$actual" == "$OFFLINE_SHA256" ]] || { err "Bundled binary checksum mismatch; nothing installed."; return 1; }
-  mkdir -p "$INSTALL_DIR" || return 1
-  if [[ -f "$BIN_PATH" && "$(sha256sum "$BIN_PATH" | awk '{print $1}')" != "$OFFLINE_SHA256" ]]; then
+  if [[ -f "$BIN_PATH" ]] && ! verify_core "$BIN_PATH"; then
     cp -p "$BIN_PATH" "${BIN_PATH}.backup-$(date -u +%Y%m%dT%H%M%SZ)" || return 1
   fi
-  replace_bin "$source" || return 1
-  ok "offline core installed: $(core_version) — Patched By @CyberPatcher"
+  replace_bin "$source" v9.0.6 || { err "Cannot install the bundled v9.0.6 core."; return 1; }
+  ok "Core installed: $CORE_VER"
+}
+
+install_shortcuts(){
+  local bin_dir
+  for bin_dir in /usr/local/bin /usr/bin; do
+    [[ -d "$bin_dir" && -w "$bin_dir" ]] || continue
+    printf '%s\n' '#!/usr/bin/env bash' 'cd /root/pengutunnel && exec bash install.sh "$@"' > "$bin_dir/pengu" || continue
+    chmod 755 "$bin_dir/pengu" && ln -sf "$bin_dir/pengu" "$bin_dir/pengutunnel" && return 0
+  done
+  warn "Cannot create shortcuts. Run bash $INSTALL_DIR/install.sh directly."
 }
 
 ensure_core(){
-  for bin_dir in /usr/local/bin /usr/bin; do
-    if [[ -d "$bin_dir" && -w "$bin_dir" ]]; then
-      cat << 'EOF_PENGU_SH' > "${bin_dir}/pengu" 2>/dev/null || continue
-#!/usr/bin/env bash
-cd /root/pengutunnel && exec bash install.sh "$@"
-EOF_PENGU_SH
-      chmod +x "${bin_dir}/pengu" 2>/dev/null || true
-      ln -sf "${bin_dir}/pengu" "${bin_dir}/pengutunnel" 2>/dev/null || true
-      break
-    fi
-  done
-  if [[ -x "$BIN_PATH" && "$(sha256sum "$BIN_PATH" | awk '{print $1}')" == "$OFFLINE_SHA256" ]]; then return 0; fi
-  install_prereqs || return 1
-  install_core || return 1
-  local id
-  for id in $(list_ids); do
-    systemctl try-restart "$(svc_of "$id").service" || warn "Could not restart $(svc_of "$id"); inspect its service log."
-  done
+  if verify_core "$BIN_PATH"; then [[ -x "$BIN_PATH" ]] || chmod 755 "$BIN_PATH"; return; fi
+  if [[ ! -e "$BUNDLE_DIR/pengutunnel" ]]; then fetch_bundle_core; else install_core; fi
 }
-
 
 # Upgrade managed active/failed services without rewriting their configuration.
 repair_existing(){
@@ -368,7 +415,7 @@ repair_existing(){
       *) warn "Skipped $svc in state $state"; skipped=$((skipped+1));;
     esac
   done < <(list_ids)
-  install_core || return 1
+  ensure_core || return 1
   if any_udp_forward; then ensure_nft; fi
   for svc in "${restart_units[@]}"; do
     if systemctl restart "$svc"; then
@@ -377,192 +424,10 @@ repair_existing(){
       else err "$svc did not remain active; inspect journalctl -u $svc"; rc=1; fi
     else err "Could not restart $svc"; rc=1; fi
   done
-  if (( rc == 0 )); then ok "Build 6.2.1 offline-1 / reviewed data-plane fix installed; restarted=$restarted skipped=$skipped"
+  if (( rc == 0 )); then ok "Core v9.0.6 installed; restarted=$restarted skipped=$skipped"
   else err "Build installed, but one or more service operations failed; restarted=$restarted skipped=$skipped"; fi
   return "$rc"
 }
-
-gen_psk(){ head -c 32 /dev/urandom | base64; }
-
-
-wiz_run(){
-  local -a _st=("$@") _stk=(); local _i=0 _n=$# _rc
-  while (( _i < _n )); do
-    WIZ_BACK=0
-    "${_st[$_i]}"; _rc=$?
-    if (( _rc == 3 )); then _i=$((_i+1)); continue; fi
-    if (( _rc == 4 )); then return 0; fi
-    if (( WIZ_BACK == 1 )); then
-      if (( ${#_stk[@]} > 0 )); then _i=${_stk[$((${#_stk[@]}-1))]}; unset '_stk[$((${#_stk[@]}-1))]'; else return 1; fi
-      continue
-    fi
-    _stk+=("$_i"); _i=$((_i+1))
-  done
-  return 0
-}
-
-_cn_role(){
-  if   [[ "$dir" == "3" ]]; then role="dualway"
-  elif [[ "$side" == "1" && "$dir" == "1" ]]; then role="server"
-  elif [[ "$side" == "1" && "$dir" == "2" ]]; then role="client"
-  elif [[ "$side" == "2" && "$dir" == "1" ]]; then role="client"
-  else role="server"; fi
-}
-
-cn_side(){
-  banner
-  echo "Which server is THIS host?"
-  echo "   ${W}1${N}) Iran   (origin — users connect here)"
-  echo "   ${W}2${N}) Kharej (exit/foreign — runs xray etc.)"
-  echo "  ${D}(tip: type ${W}b${N}${D} at any question to go back one step)${N}"
-  while :; do wask 'select' "${_r_side:-1}"; (( WIZ_BACK )) || break; warn "this is the first step"; done
-  _r_side="$WIZ_VAL"; side="$WIZ_VAL"
-}
-cn_cat(){
-  echo; echo "Transport:"
-  echo "   ${W}1${N}) no-tun    ${D}— port forward: tcpfwd / tls / ws / wss${N}"
-  echo "   ${W}2${N}) tun       ${D}— L3 tunnel (tcp / ipx)${N}"
-  echo "   ${W}3${N}) dns       ${D}— DNS mimicry        (UDP/53)${N}"
-  echo "   ${W}4${N}) ssh       ${D}— SSH mimicry        (TCP/22)${N}"
-  echo "   ${W}5${N}) tls       ${D}— port forward over real TLS (no tun)${N}"
-  wask 'select' "${_r_cat:-2}"; (( WIZ_BACK )) && return 0
-  _r_cat="$WIZ_VAL"; cat="$WIZ_VAL"
-  if [[ "$cat" == "5" ]]; then GO_L4=1; l4_kind=tls; return 4; fi
-  case "$cat" in 2) cat=3;; 3) cat=4;; 4) cat=5;; esac
-  if [[ "$cat" == "1" ]]; then GO_L4=1; l4_kind=tcpfwd; return 4; fi
-  is_ipx=0; no_mux=0; no_pool=0; transport=tcp
-  if [[ "$cat" == "4" ]]; then transport=dns; no_mux=1; no_pool=1
-  elif [[ "$cat" == "5" ]]; then transport=ssh; no_mux=1; no_pool=1; fi
-}
-cn_ensure(){
-  [[ "$cat" != "1" ]] && { [[ -x "$BIN_PATH" ]] || { install_prereqs; install_core || { CN_ABORT=1; return 4; }; }; }
-  return 3
-}
-cn_tuntype(){
-  [[ "$cat" == "3" ]] || return 3
-  echo; echo "tun type:"
-  echo "   ${W}1${N}) tcp    ${D}— plain TCP over the tun (scaled by pool)${N}"
-  echo "   ${W}2${N}) udp    ${D}— plain UDP over the tun (scaled by pool)${N}"
-  echo "   ${W}3${N}) ipx    ${D}— raw IP mimicry (icmp / ipip / ospf / gre / ah / esp)${N}"
-  echo "   ${W}4${N}) PGprotocol-NUM1 ${D}— custom header (scaled by pool)${N}"
-  echo "   ${W}5${N}) PGprotocol-NUM2 ${D}— custom header 2 (scaled by pool)${N}"
-  echo "   ${W}6${N}) PGprotocol-NUM3 ${D}— custom header 3 (scaled by pool)${N}"
-  wask 'select' "${_r_tt:-1}"; (( WIZ_BACK )) && return 0
-  _r_tt="$WIZ_VAL"
-  is_ipx=0; no_mux=1; no_pool=0
-  case "$_r_tt" in
-    3) is_ipx=1; no_mux=1; no_pool=1; transport=icmp ;;
-    2) transport=udp ;;
-    4) transport=PGprotocol-NUM1 ;;
-    5) transport=PGprotocol-NUM2 ;;
-    6) transport=PGprotocol-NUM3 ;;
-    *) transport=tcp ;;
-  esac
-}
-cn_ipxproto(){
-  [[ "$is_ipx" == "1" ]] || return 3
-  echo; echo "ipx protocol:"
-  echo "   ${W}1${N}) icmp    ${W}2${N}) ipip    ${W}3${N}) ospf    ${W}4${N}) gre    ${W}5${N}) ah    ${W}6${N}) esp"
-  wask 'select' "${_r_ipx:-1}"; (( WIZ_BACK )) && return 0
-  _r_ipx="$WIZ_VAL"
-  case "$_r_ipx" in 2) transport=ipip;; 3) transport=ospf;; 4) transport=gre;; 5) transport=ah;; 6) transport=esp;; *) transport=icmp;; esac
-}
-cn_icmp(){
-  [[ "$is_ipx" == "1" && "$transport" == "icmp" ]] || return 3
-  echo "  ${D}ICMP type: 0=Echo Reply · 8=Echo Request · 3=Dest Unreachable · 11=Time Exceeded${N}"
-  echo "  ${D}each server may use a different type (both on core 3.21.5+). If 0 does not connect"
-  echo "  (a firewall drops unasked replies): ${W}8${D} on Kharej + ${W}0${D} on Iran = a real ping + its answer${N}"
-  wask 'ICMP type' "${icmp_type:-0}"; (( WIZ_BACK )) && return 0; icmp_type="$WIZ_VAL"
-  wask 'ICMP code' "${icmp_code:-0}"; (( WIZ_BACK )) && return 0; icmp_code="$WIZ_VAL"
-}
-cn_dir(){
-  if [[ "$is_ipx" == "1" ]]; then dir=1; _cn_role; return 3; fi
-  echo; echo "Direction:"
-  echo "   ${W}1${N}) reverse ${G}(recommended)${N} — Kharej dials Iran; Iran listens"
-  echo "   ${W}2${N}) direct            — Iran dials Kharej"
-  if [[ "$transport" == "tcp" || "$transport" == "udp" ]]; then
-    echo "   ${W}3${N}) dualway           — both ends dial+listen; upload & download each ride their own fast carrier"
-  fi
-  wask 'select' "${_r_dir:-1}"; (( WIZ_BACK )) && return 0
-  _r_dir="$WIZ_VAL"; dir="$WIZ_VAL"; _cn_role
-}
-cn_tunname(){ wask 'tun interface name' "${tun_name:-pengutun}"; (( WIZ_BACK )) && return 0; tun_name="$WIZ_VAL"; }
-cn_mtu(){ wask 'tun MTU' "${mtu:-1380}"; (( WIZ_BACK )) && return 0; mtu="$WIZ_VAL"; [[ "$mtu" =~ ^[0-9]+$ ]] || mtu=1380; }
-cn_profile(){ wask 'tuning profile (fast | balance | resource | gaming)' "${tune_profile:-fast}"; (( WIZ_BACK )) && return 0; tune_profile="$WIZ_VAL"; }
-cn_workers(){
-  local _cm cpus mem_mb; _cm="$(detect_cpu_mem)"; cpus="${_cm% *}"; mem_mb="${_cm#* }"
-  echo "  ${D}workers = max CPU cores the tunnel may use (GOMAXPROCS). 0 = auto —${N}"
-  echo "  ${D}scales to this box (cores=${cpus}, ram=${mem_mb}MB) and respects cgroup CPU limits;${N}"
-  echo "  ${D}RAM is handled separately via an auto memory limit. Set >0 only to cap CPU.${N}"
-  wask 'workers (0 = auto)' "${workers:-0}"; (( WIZ_BACK )) && return 0; workers="$WIZ_VAL"; [[ "$workers" =~ ^[0-9]+$ ]] || workers=0
-}
-cn_tunaddr(){
-  if [[ "$side" == "1" ]]; then wask 'local tun IP (Iran)' "${tun_addr:-10.20.0.1/24}"
-  else wask 'local tun IP (Kharej)' "${tun_addr:-10.20.0.2/24}"; fi
-  (( WIZ_BACK )) && return 0; tun_addr="$WIZ_VAL"
-}
-cn_peer(){
-  [[ "$is_ipx" == "1" || "$role" == "client" || "$role" == "dualway" ]] || return 3
-  wask_req 'peer public IP (the OTHER server)'; (( WIZ_BACK )) && return 0; peer="$WIZ_VAL"
-}
-cn_ipxextra(){
-  [[ "$is_ipx" == "1" ]] || return 3
-  local def_ip def_if
-  def_if="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1)"
-  def_ip="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' | head -1)"
-  [[ -n "$def_ip" ]] || def_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-  wask 'source IP (this server — packets leave FROM it)' "${src_ip:-$def_ip}"; (( WIZ_BACK )) && return 0; src_ip="$WIZ_VAL"
-  wask 'bind interface' "${bind_if:-$def_if}"; (( WIZ_BACK )) && return 0; bind_if="$WIZ_VAL"
-  echo
-  echo "  ${D}Source-IP spoof: forge the source address of carrier packets (helps evade${N}"
-  echo "  ${D}a per-source egress policer). Set matching values on BOTH servers:${N}"
-  echo "  ${D}this box's SRC = the other box's DST, and vice-versa.${N}"
-  wyn 'use source-IP spoof? (y/N)' 'n'; (( WIZ_BACK )) && return 0; use_spoof="$WIZ_VAL"
-  if [[ "$use_spoof" == "y" ]]; then
-    wask_req 'spoof SRC (the fake source THIS server stamps on its packets)'; (( WIZ_BACK )) && return 0; spoof_src="$WIZ_VAL"
-    wask_req 'spoof DST (the fake source you EXPECT from the peer)'; (( WIZ_BACK )) && return 0; spoof_dst="$WIZ_VAL"
-  else spoof_src=""; spoof_dst=""; fi
-}
-cn_portblock(){
-  [[ "$is_ipx" == "1" ]] && return 3
-  if [[ "$transport" == "dns" ]]; then
-    wask 'DNS UDP port' "${port:-53}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
-  elif [[ "$transport" == "ssh" ]]; then
-    wask 'SSH port (any port — the SSH banner does the mimicry)' "${port:-2020}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
-  elif [[ "$role" == "dualway" ]]; then
-    echo "  ${D}dualway uses TWO ports: THIS side's LISTEN port (the peer dials in) and the${N}"
-    echo "  ${D}PEER's port (we dial out). Same or different is fine — just make sure each${N}"
-    echo "  ${D}side's peer-port equals the OTHER side's listen port. Open both on the firewall.${N}"
-    wask 'this side LISTEN port (peer dials in here)' "${dw_lport:-443}"; (( WIZ_BACK )) && return 0; dw_lport="$WIZ_VAL"
-    wask 'peer port (we dial out to — the peer LISTEN port)' "${dw_rport:-$dw_lport}"; (( WIZ_BACK )) && return 0; dw_rport="$WIZ_VAL"
-  elif [[ "$role" == "server" ]]; then
-    wask 'listener port (all connections use this one port)' "${port:-443}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
-  else
-    wask 'peer port (all connections use this one port)' "${port:-443}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
-  fi
-}
-cn_pool(){
-  [[ "$no_pool" == "1" ]] && { pool_conn=1; return 3; }
-  echo "  ${D}pool connections = independent parallel carriers, each on its own CPU core.${N}"
-  echo "  ${D}For dualway this is carriers PER DIRECTION. Set the SAME value on both servers.${N}"
-  echo "  ${D}More carriers = smoother through a per-flow rate policer (decorrelated buckets).${N}"
-  wask 'pool connections' "${pool_conn:-8}"; (( WIZ_BACK )) && return 0; pool_conn="$WIZ_VAL"
-  [[ "$pool_conn" =~ ^[0-9]+$ && "$pool_conn" -ge 1 ]] || pool_conn=8
-}
-cn_algo(){
-  wask 'encryption (aes-256-gcm | chacha20-poly1305)' "${algo:-aes-256-gcm}"; (( WIZ_BACK )) && return 0; algo="$WIZ_VAL"
-  case "$algo" in aes-256-gcm|chacha20-poly1305) ;; *) algo="aes-256-gcm";; esac
-}
-cn_health(){
-  local sidename; [[ "$side" == "1" ]] && sidename="iran" || sidename="kharej"
-  wask 'health port (also names the service)' "${health:-1234}"; (( WIZ_BACK )) && return 0; health="$WIZ_VAL"; [[ -n "$health" ]] || health=1234
-  id="${sidename}${health}"
-}
-cn_psk(){
-  wask 'pre-shared key (blank = auto)' ""; (( WIZ_BACK )) && return 0; psk="$WIZ_VAL"
-  [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "generated PSK — use the SAME on the other side:"; echo "   ${W}${psk}${N}"; }
-}
-cn_license(){ lic_enabled="false"; lic_key=""; return 3; }
 
 valid_ipv4(){
   local value="$1" octet
@@ -611,65 +476,583 @@ diagnose_target(){
 }
 
 
-cn_forward(){
-  [[ "$side" == "1" ]] || return 3
-  local _lip _base _last peer_tun
-  _lip="${tun_addr%%/*}"; _base="${_lip%.*}"; _last="${_lip##*.}"
-  if [[ "$_last" == "2" ]]; then peer_tun="${_base}.1"; else peer_tun="${_base}.2"; fi
-  local pp_gate="n"; fwd_block=""
-  local _fspecs=""
-  echo "  ${D}Port-forward (optional): expose local TCP and/or UDP ports over the tunnel${N}"
-  echo "  ${D}to the far side (${peer_tun}). TCP can keep the real client IP via PROXY v2.${N}"
-  echo "  ${D}Verify Kharej uses ${peer_tun} on its TUN interface and the target service accepts connections on it.${N}"
-  echo "  ${D}On Kharej check the target with bash install.sh --diagnose-target ${peer_tun} PORT.${N}"
-  echo "  ${D}Enter ports comma-separated — a single port, a range, or PORT=FARPORT:${N}"
-  echo "  ${D}  e.g.  2096,2097    or    200-300    or    8000=9000${N}"
-  if [[ "$(ask_yn 'add TCP port-forward(s)? (y/n)' 'y')" == "y" ]]; then
-    pp_gate="$(ask_yn '  proxy_protocol — send real client IP? (y/n)' 'n')"
-    echo "  ${D}Enter port specs (commas ok, e.g. 2096,2097 or 200-300); blank line = done.${N}"
-    [[ "$pp_gate" == "y" ]] && echo "  ${D}proxy_protocol is asked for EACH entry (default no); it is set per-port, not globally.${N}"
-    while true; do
-      local line; line="$(ask '  TCP ports e.g. 2096,2097 or 200-300 (blank = done)' '')"
-      [[ -z "$line" ]] && break
-      local lpp="false"
-      [[ "$pp_gate" == "y" && "$(ask_yn '    proxy_protocol for these? (y/n)' 'n')" == "y" ]] && lpp="true"
-      local parts; IFS=',' read -ra parts <<< "$line"
-      local s
-      for s in "${parts[@]}"; do
-        s="$(printf '%s' "$s" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        [[ -z "$s" ]] && continue
-        if [[ "$lpp" == "true" && "$s" != *proxy_protocol=* && "$s" != *pp=* ]]; then s="$s proxy_protocol=true"; fi
-        _fspecs="${_fspecs}  \"${s}\",
-"
-        ok "  + ${s}"
-      done
+gen_psk(){ head -c 32 /dev/urandom | base64; }
+
+
+wiz_run(){
+  local -a _st=("$@") _stk=(); local _i=0 _n=$# _rc
+  while (( _i < _n )); do
+    WIZ_BACK=0
+    "${_st[$_i]}"; _rc=$?
+    if (( _rc == 3 )); then _i=$((_i+1)); continue; fi
+    if (( _rc == 4 )); then return 0; fi
+    if (( WIZ_BACK == 1 )); then
+      if (( ${#_stk[@]} > 0 )); then _i=${_stk[$((${#_stk[@]}-1))]}; unset '_stk[$((${#_stk[@]}-1))]'; else return 1; fi
+      continue
+    fi
+    _stk+=("$_i"); _i=$((_i+1))
+  done
+  return 0
+}
+
+_cn_role(){
+  if   [[ "$dir" == "3" ]]; then role="dualway"
+  elif [[ "$side" == "1" && "$dir" == "1" ]]; then role="server"
+  elif [[ "$side" == "1" && "$dir" == "2" ]]; then role="client"
+  elif [[ "$side" == "2" && "$dir" == "1" ]]; then role="client"
+  else role="server"; fi
+}
+
+cn_side(){
+  banner
+  echo "Which server is THIS host?"
+  echo "   ${W}1${N}) Iran   (origin — users connect here)"
+  echo "   ${W}2${N}) Kharej (exit/foreign — runs xray etc.)"
+  echo "  ${D}(tip: type ${W}b${N}${D} at any question to go back one step)${N}"
+  while :; do
+    wask 'select' "${_r_side:-1}"
+    if (( WIZ_BACK )); then warn "this is the first step"; continue; fi
+    [[ "$WIZ_VAL" == 1 || "$WIZ_VAL" == 2 ]] && break
+    err "Choose 1 for Iran or 2 for the foreign server."
+  done
+  _r_side="$WIZ_VAL"; side="$WIZ_VAL"
+}
+cn_cat(){
+  echo; echo "Transport:"
+  echo "   ${W}1${N}) no-tun    ${D}— port forward: tcpfwd / tls / ws / wss${N}"
+  echo "   ${W}2${N}) tun       ${D}— L3 tunnel (TCP / UDP / IPX / PG / FakeTCP)${N}"
+  echo "   ${W}3${N}) dns       ${D}— DNS mimicry        (UDP/53)${N}"
+  echo "   ${W}4${N}) ssh       ${D}— SSH mimicry        (TCP/22)${N}"
+  echo "   ${W}5${N}) tls       ${D}— port forward over real TLS (no tun)${N}"
+  wask 'select' "${_r_cat:-2}"; (( WIZ_BACK )) && return 0
+  _r_cat="$WIZ_VAL"; cat="$WIZ_VAL"
+  if [[ "$cat" == "5" ]]; then GO_L4=1; l4_kind=tls; return 4; fi
+  case "$cat" in 2) cat=3;; 3) cat=4;; 4) cat=5;; esac
+  if [[ "$cat" == "1" ]]; then GO_L4=1; l4_kind=tcpfwd; return 4; fi
+  is_ipx=0; no_mux=0; no_pool=0; transport=tcp
+  if [[ "$cat" == "4" ]]; then transport=dns; no_mux=1; no_pool=1
+  elif [[ "$cat" == "5" ]]; then transport=ssh; no_mux=1; no_pool=1; fi
+}
+cn_ensure(){
+  [[ "$cat" != "1" ]] && { ensure_core || { CN_ABORT=1; return 4; }; }
+  return 3
+}
+cn_tuntype(){
+  [[ "$cat" == "3" ]] || return 3
+  echo; echo "tun type:"
+  echo "   ${W}1${N}) tcp    ${D}— plain TCP over the tun (scaled by pool)${N}"
+  echo "   ${W}2${N}) udp    ${D}— plain UDP over the tun (scaled by pool)${N}"
+  echo "   ${W}3${N}) ipx    ${D}— raw IP (icmp / ipip / ospf / gre / ah / esp / IL / XTP)${N}"
+  echo "   ${W}4${N}) PGprotocol-NUM1 ${D}— custom header (scaled by pool)${N}"
+  echo "   ${W}5${N}) PGprotocol-NUM2 ${D}— custom header 2 (scaled by pool)${N}"
+  echo "   ${W}6${N}) PGprotocol-NUM3 ${D}— custom header 3 (scaled by pool)${N}"
+  echo "   ${W}7${N}) FakeTCP ${D}— reverse over IPv4 (scaled by pool)${N}"
+  while :; do
+    wask 'select' "${_r_tt:-1}"; (( WIZ_BACK )) && return 0
+    [[ "$WIZ_VAL" =~ ^[1-7]$ ]] && break
+    err "Choose a TUN type from 1 to 7."
+  done
+  if [[ "${_r_tt:-}" != "$WIZ_VAL" && ( "$WIZ_VAL" == 7 || "${_r_tt:-}" == 7 ) ]]; then
+    port=""; pool_conn=""; mtu=""; tune_profile=""; src_ip=""; bind_if=""
+    use_spoof=n; spoof_src=""; spoof_dst=""
+  fi
+  _r_tt="$WIZ_VAL"
+  is_ipx=0; no_mux=1; no_pool=0
+  case "$_r_tt" in
+    3) is_ipx=1; no_mux=1; no_pool=1; transport=icmp ;;
+    2) transport=udp ;;
+    4) transport=PGprotocol-NUM1 ;;
+    5) transport=PGprotocol-NUM2 ;;
+    6) transport=PGprotocol-NUM3 ;;
+    7)
+      if ! core_at_least v10.0.7; then
+        err "FakeTCP requires core v10.0.7 or newer on both servers. This bundle provides v9.0.6."
+        CN_ABORT=1; return 4
+      fi
+      transport=faketcp
+      echo "  ${D}Reverse: Kharej connects to Iran. Use the same port and pool size on both servers.${N}"
+      ;;
+    *) transport=tcp ;;
+  esac
+}
+# Single encrypted data packet on wire v2, no outer IP options.
+ipx_max_mtu(){
+  local header outer=20
+  case "$1" in
+    icmp|ah) header=8 ;; ipip) header=20 ;; ospf) header=24 ;;
+    gre|xtp|faketcp) header=32 ;; esp) header=6 ;; il) header=22 ;;
+    *) return 1 ;;
+  esac
+  if [[ "${2:-4}" == 6 ]]; then
+    case "$1" in il|xtp|faketcp) printf '%s' '-'; return 0 ;; esac
+    outer=40
+  fi
+  printf '%d' "$((1500-outer-header-31))"
+}
+cn_ipxproto(){
+  [[ "$is_ipx" == "1" ]] || return 3
+  local proto label idx=0
+  echo; echo "ipx protocol:"
+  echo "   Protocol       Max MTU (path 1500, wire v2)"
+  echo "                    IPv4    IPv6"
+  for proto in icmp ipip ospf gre ah esp il xtp; do
+    label="${proto^^}"
+    ((idx+=1))
+    printf '   %s%d%s) %-13s %4s    %4s\n' "$W" "$idx" "$N" "$label" "$(ipx_max_mtu "$proto" 4)" "$(ipx_max_mtu "$proto" 6)"
+  done
+  echo "  ${D}IL and XTP require IPv4 and core v10.0.4+ on both servers.${N}"
+  while :; do
+    wask 'select' "${_r_ipx:-1}"; (( WIZ_BACK )) && return 0
+    case "$WIZ_VAL" in
+      1) transport=icmp;; 2) transport=ipip;; 3) transport=ospf;;
+      4) transport=gre;; 5) transport=ah;; 6) transport=esp;;
+      7|8)
+        if ! core_at_least v10.0.4; then
+          err "IL and XTP require core v10.0.4 or newer on both servers. This bundle provides v9.0.6."
+          CN_ABORT=1; return 4
+        fi
+        if [[ "$WIZ_VAL" == 7 ]]; then transport=il; else transport=xtp; fi
+        echo "  ${D}Use the same IPX profile on both servers. Enter 0 for automatic TUN MTU on both peers.${N}"
+        ;;
+      *) err "Choose an IPX protocol from 1 to 8."; continue;;
+    esac
+    if [[ "${_r_ipx:-}" != "$WIZ_VAL" ]]; then
+      mtu=""; tune_profile=""; src_ip=""; bind_if=""
+      use_spoof=n; spoof_src=""; spoof_dst=""
+    fi
+    _r_ipx="$WIZ_VAL"
+    return 0
+  done
+}
+ipx_il_xtp(){ [[ "${is_ipx:-0}" == 1 && ( "$transport" == il || "$transport" == xtp ) ]]; }
+ipx_unicast4(){
+  local addr="$1"
+  l4_is_ipv4 "$addr" && [[ ! "$addr" =~ (^|\.)0[0-9] && "$addr" != 127.* && "$addr" != 169.254.* && "$addr" != 0.0.0.0 ]] &&
+    (( 10#${addr%%.*} < 224 ))
+}
+cn_icmp(){
+  [[ "$is_ipx" == "1" && "$transport" == "icmp" ]] || return 3
+  echo "  ${D}ICMP type: 0=Echo Reply · 8=Echo Request · 3=Dest Unreachable · 11=Time Exceeded${N}"
+  echo "  ${D}each server may use a different type (both on core 3.21.5+). If 0 does not connect"
+  echo "  (a firewall drops unasked replies): ${W}8${D} on Kharej + ${W}0${D} on Iran = a real ping + its answer${N}"
+  wask 'ICMP type' "${icmp_type:-0}"; (( WIZ_BACK )) && return 0; icmp_type="$WIZ_VAL"
+  wask 'ICMP code' "${icmp_code:-0}"; (( WIZ_BACK )) && return 0; icmp_code="$WIZ_VAL"
+}
+cn_dir(){
+  if [[ "$is_ipx" == "1" || "$transport" == faketcp ]]; then dir=1; _cn_role; return 3; fi
+  echo; echo "Direction:"
+  echo "   ${W}1${N}) reverse ${G}(recommended)${N} — Kharej dials Iran; Iran listens"
+  echo "   ${W}2${N}) direct            — Iran dials Kharej"
+  if [[ "$transport" == "tcp" || "$transport" == "udp" ]]; then
+    echo "   ${W}3${N}) dualway           — both ends dial+listen; upload & download each ride their own fast carrier"
+  fi
+  wask 'select' "${_r_dir:-1}"; (( WIZ_BACK )) && return 0
+  _r_dir="$WIZ_VAL"; dir="$WIZ_VAL"; _cn_role
+}
+cn_tunname(){ wask 'tun interface name' "${tun_name:-pengutun}"; (( WIZ_BACK )) && return 0; tun_name="$WIZ_VAL"; }
+cn_mtu(){
+  local max=65535 preset=1380 low=1 prompt="tun MTU (0 = Auto)"
+  if [[ "${is_ipx:-0}" == 1 || "$transport" == faketcp ]]; then
+    local max4
+    max4="$(ipx_max_mtu "$transport")" || return 1
+    prompt="tun MTU (0 = Auto, IPv4 max $max4 on path 1500)"
+    if ipx_il_xtp; then preset=1400; low=68; max="$max4"; fi
+    if [[ "$transport" == faketcp ]]; then preset=0; low=68; max="$max4"; fi
+  fi
+  while :; do
+    wask "$prompt" "${mtu:-$preset}"; (( WIZ_BACK )) && return 0
+    if [[ "$WIZ_VAL" =~ ^[0-9]{1,5}$ ]] && (( 10#$WIZ_VAL == 0 || (10#$WIZ_VAL >= low && 10#$WIZ_VAL <= max) )); then
+      mtu="$((10#$WIZ_VAL))"
+      if [[ "$mtu" == 0 ]]; then
+        echo "  ${D}Use Auto on both updated peers. Menu 3 shows the applied TUN MTU.${N}"
+      fi
+      return 0
+    fi
+    err "Enter 0 for Auto or a TUN MTU between $low and $max."
+  done
+}
+cn_profile(){ wask 'tuning profile (fast | balance | resource | gaming)' "${tune_profile:-fast}"; (( WIZ_BACK )) && return 0; tune_profile="$WIZ_VAL"; }
+cn_workers(){
+  local _cm cpus mem_mb; _cm="$(detect_cpu_mem)"; cpus="${_cm% *}"; mem_mb="${_cm#* }"
+  echo "  ${D}workers = max CPU cores the tunnel may use (GOMAXPROCS). 0 = auto —${N}"
+  echo "  ${D}scales to this box (cores=${cpus}, ram=${mem_mb}MB) and respects cgroup CPU limits;${N}"
+  echo "  ${D}RAM is handled separately via an auto memory limit. Set >0 only to cap CPU.${N}"
+  wask 'workers (0 = auto)' "${workers:-0}"; (( WIZ_BACK )) && return 0; workers="$WIZ_VAL"; [[ "$workers" =~ ^[0-9]+$ ]] || workers=0
+}
+cn_tunaddr(){
+  if [[ "$side" == "1" ]]; then wask 'local tun IP (Iran)' "${tun_addr:-10.20.0.1/24}"
+  else wask 'local tun IP (Kharej)' "${tun_addr:-10.20.0.2/24}"; fi
+  (( WIZ_BACK )) && return 0; tun_addr="$WIZ_VAL"
+}
+cn_peer(){
+  [[ "$is_ipx" == "1" || "$transport" == faketcp || "$role" == "client" || "$role" == "dualway" ]] || return 3
+  while :; do
+    if [[ "$transport" == faketcp ]]; then
+      if [[ "$role" == server ]]; then wask_req 'peer public IPv4'; else wask_req 'Iran public IPv4'; fi
+    elif [[ "$is_ipx" == "1" ]]; then wask_req 'peer public IP (the OTHER server)'
+    else wask_req 'peer public IP (the OTHER server; IPv4 or IPv6)'; fi
+    (( WIZ_BACK )) && return 0
+    peer="$(unbracket "$WIZ_VAL")"
+    if [[ "$transport" == faketcp ]] && ! ipx_unicast4 "$peer"; then
+      err "FakeTCP needs the other server's IPv4 address."; continue
+    fi
+    if ipx_il_xtp && ! ipx_unicast4 "$peer"; then
+      err "IL and XTP require the other server's IPv4 address."; continue
+    fi
+    if is_ipv6 "$peer"; then
+      if [[ "$is_ipx" == 1 ]]; then
+        local max6
+        max6="$(ipx_max_mtu "$transport" 6)"
+        if [[ "$mtu" =~ ^[0-9]{1,5}$ ]] && (( 10#$mtu > max6 )); then
+          warn "IPv6 path MTU 1500 allows up to $max6 for ${transport^^}. Go back to lower the tunnel MTU if needed."
+        fi
+        ipv6_note ipx
+      else
+        ipv6_note tun
+      fi
+      [[ "$is_ipx" == "1" ]] && echo "  ${D}ipx over IPv6: icmp becomes ICMPv6 (type 0/8 = Echo Reply/Request 129/128); source-IP spoof is not available.${N}"
+    fi
+    break
+  done
+}
+cn_ftlocal(){
+  [[ "$transport" == faketcp ]] || return 3
+  local route asked=0
+  use_spoof=n; spoof_src=""; spoof_dst=""
+  route="$(ip -o -4 route get "$peer" 2>/dev/null)" || route=""
+  src_ip="$(awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}' <<< "$route")"
+  bind_if="$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}' <<< "$route")"
+  while ! ipx_unicast4 "$src_ip" || [[ "$src_ip" == "$peer" ]]; do
+    asked=1
+    wask_req 'local IPv4 address'; (( WIZ_BACK )) && return 0
+    src_ip="$WIZ_VAL"
+  done
+  while [[ ! "$bind_if" =~ ^[a-zA-Z0-9_.:-]{1,15}$ || "$bind_if" == lo ]]; do
+    asked=1
+    wask_req 'bind interface'; (( WIZ_BACK )) && return 0
+    bind_if="$WIZ_VAL"
+  done
+  (( asked )) && return 0
+  return 3
+}
+cn_ipxextra(){
+  [[ "$is_ipx" == "1" ]] || return 3
+  local def_ip def_if
+  if ipx_il_xtp; then
+    use_spoof=n; spoof_src=""; spoof_dst=""
+    def_ip="$(route_source 4 "$peer")" || def_ip=""
+    def_if="$(ip -o -4 route get "$peer" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')" || def_if=""
+    while :; do
+      wask 'local IPv4 address' "${src_ip:-$def_ip}"; (( WIZ_BACK )) && return 0
+      if ipx_unicast4 "$WIZ_VAL" && [[ "$WIZ_VAL" != "$peer" ]]; then src_ip="$WIZ_VAL"; break; fi
+      err "Use this server's local IPv4 address, different from the peer."
+      src_ip=""; def_ip=""
+    done
+    wask 'bind interface' "${bind_if:-$def_if}"; (( WIZ_BACK )) && return 0; bind_if="$WIZ_VAL"
+    return 0
+  fi
+  if is_ipv6 "$peer"; then
+    def_if="$(ip -6 route get "$peer" 2>/dev/null | grep -oP 'dev \K\S+' | head -1)"
+    def_ip="$(ip -6 route get "$peer" 2>/dev/null | grep -oP 'src \K\S+' | head -1)"
+  else
+    def_if="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1)"
+    def_ip="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' | head -1)"
+    [[ -n "$def_ip" ]] || def_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  fi
+  wask 'source IP (this server — packets leave FROM it)' "${src_ip:-$def_ip}"; (( WIZ_BACK )) && return 0; src_ip="$WIZ_VAL"
+  wask 'bind interface' "${bind_if:-$def_if}"; (( WIZ_BACK )) && return 0; bind_if="$WIZ_VAL"
+  echo
+  echo "  ${D}Source-IP spoof: forge the source address of carrier packets (helps evade${N}"
+  echo "  ${D}a per-source egress policer). Set matching values on BOTH servers:${N}"
+  echo "  ${D}this box's SRC = the other box's DST, and vice-versa.${N}"
+  if is_ipv6 "$peer"; then use_spoof=n; echo "  ${D}(source-IP spoof works over IPv4 only - skipped)${N}"
+  else wyn 'use source-IP spoof? (y/N)' 'n'; (( WIZ_BACK )) && return 0; use_spoof="$WIZ_VAL"; fi
+  if [[ "$use_spoof" == "y" ]]; then
+    wask_req 'spoof SRC (the fake source THIS server stamps on its packets)'; (( WIZ_BACK )) && return 0; spoof_src="$WIZ_VAL"
+    wask_req 'spoof DST (the fake source you EXPECT from the peer)'; (( WIZ_BACK )) && return 0; spoof_dst="$WIZ_VAL"
+  else spoof_src=""; spoof_dst=""; fi
+}
+wask_port(){
+  while :; do
+    wask "$1" "$2"
+    (( WIZ_BACK )) && return 0
+    if valid_forward_port "$WIZ_VAL"; then WIZ_VAL="$((10#$WIZ_VAL))"; return 0; fi
+    err "Invalid port. Enter a number from 1 to 65535."
+  done
+}
+cn_portblock(){
+  if [[ "$transport" == faketcp ]]; then
+    local prompt="Iran port" busy
+    [[ "$role" != server ]] || prompt="listen port"
+    while :; do
+      wask_port "$prompt" "${port:-443}"; (( WIZ_BACK )) && return 0
+      port="$WIZ_VAL"
+      if [[ "$role" == server ]] && busy="$(ss -H -ltn4 "sport = :$port" 2>/dev/null)" &&
+         awk -v ip="$src_ip" '$4 ~ /^0[.]0[.]0[.]0:|^[*]:/ || index($4,ip ":")==1 {found=1} END{exit !found}' <<< "$busy"; then
+        err "TCP port $port is already in use on this address. Choose another port."
+        continue
+      fi
+      return 0
     done
   fi
-  if [[ "$transport" != "dns" && "$transport" != "ssh" ]] && [[ "$(ask_yn 'add UDP port-forward(s)? (y/n)' 'n')" == "y" ]]; then
-    echo "  ${D}UDP relays datagrams over the tunnel (e.g. WireGuard 51820, game, DNS).${N}"
-    echo "  ${D}proxy_protocol does not apply to UDP. blank line = done.${N}"
-    while true; do
-      local uline; uline="$(ask '  UDP ports e.g. 51820 or 7000-7100 (blank = done)' '')"
-      [[ -z "$uline" ]] && break
-      local uparts; IFS=',' read -ra uparts <<< "$uline"
-      local us
-      for us in "${uparts[@]}"; do
-        us="$(printf '%s' "$us" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        [[ -z "$us" ]] && continue
-        us="${us#udp/}"
-        _fspecs="${_fspecs}  \"udp/${us}\",
-"
-        ok "  + udp/${us}"
-      done
+  [[ "$is_ipx" == "1" ]] && return 3
+  if [[ "$transport" == "dns" ]]; then
+    wask_port 'DNS UDP port' "${port:-53}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
+  elif [[ "$transport" == "ssh" ]]; then
+    wask_port 'SSH port (any port — the SSH banner does the mimicry)' "${port:-2020}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
+  elif [[ "$role" == "dualway" ]]; then
+    echo "  ${D}dualway uses TWO ports: THIS side's LISTEN port (the peer dials in) and the${N}"
+    echo "  ${D}PEER's port (we dial out). Same or different is fine — just make sure each${N}"
+    echo "  ${D}side's peer-port equals the OTHER side's listen port. Open both on the firewall.${N}"
+    wask_port 'this side LISTEN port (peer dials in here)' "${dw_lport:-443}"; (( WIZ_BACK )) && return 0; dw_lport="$WIZ_VAL"
+    wask_port 'peer port (we dial out to — the peer LISTEN port)' "${dw_rport:-$dw_lport}"; (( WIZ_BACK )) && return 0; dw_rport="$WIZ_VAL"
+  elif [[ "$role" == "server" ]]; then
+    wask_port 'listener port (all connections use this one port)' "${port:-443}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
+  else
+    wask_port 'peer port (all connections use this one port)' "${port:-443}"; (( WIZ_BACK )) && return 0; port="$WIZ_VAL"
+  fi
+}
+cn_pool(){
+  if [[ "$transport" == faketcp ]]; then
+    while :; do
+      wask 'pool connections (1-16)' "${pool_conn:-8}"; (( WIZ_BACK )) && return 0
+      if [[ "$WIZ_VAL" =~ ^[0-9]{1,2}$ ]] && (( 10#$WIZ_VAL >= 1 && 10#$WIZ_VAL <= 16 )); then
+        pool_conn=$((10#$WIZ_VAL)); return 0
+      fi
+      err "Choose 1 to 16 connections."
     done
   fi
-  if [[ -n "$_fspecs" ]]; then
-    [[ "$_fspecs" == *"\"udp/"* ]] && ensure_nft
+  [[ "$no_pool" == "1" ]] && { pool_conn=1; return 3; }
+  echo "  ${D}pool connections = independent parallel carriers, each on its own CPU core.${N}"
+  echo "  ${D}For dualway this is carriers PER DIRECTION. Set the SAME value on both servers.${N}"
+  echo "  ${D}More carriers = smoother through a per-flow rate policer (decorrelated buckets).${N}"
+  wask 'pool connections' "${pool_conn:-8}"; (( WIZ_BACK )) && return 0; pool_conn="$WIZ_VAL"
+  [[ "$pool_conn" =~ ^[0-9]+$ && "$pool_conn" -ge 1 ]] || pool_conn=8
+}
+cn_algo(){
+  wask 'encryption (aes-256-gcm | chacha20-poly1305)' "${algo:-aes-256-gcm}"; (( WIZ_BACK )) && return 0; algo="$WIZ_VAL"
+  case "$algo" in aes-256-gcm|chacha20-poly1305) ;; *) algo="aes-256-gcm";; esac
+}
+cn_health(){
+  local sidename LC_ALL=C IFS=''
+  [[ "$side" == "1" ]] && sidename="iran" || sidename="kharej"
+  while :; do
+    wask 'health port (1-65535, also names the service)' "${health:-1234}"
+    (( WIZ_BACK )) && return 0
+    if [[ "$WIZ_VAL" =~ ^[0-9]{1,5}$ ]] && (( 10#$WIZ_VAL >= 1 && 10#$WIZ_VAL <= 65535 )); then
+      if [[ "${transport:-}" == faketcp && "${role:-}" == server ]] && (( 10#$WIZ_VAL == port )); then
+        err "Choose a health port different from the FakeTCP listen port."; continue
+      fi
+      health=$((10#$WIZ_VAL))
+      id="${sidename}${health}"
+      return 0
+    fi
+    err "Invalid health port. Enter a number from 1 to 65535."
+  done
+}
+cn_psk(){
+  if [[ "$transport" == faketcp ]]; then
+    while :; do
+      wask 'pre-shared key (16+ characters, blank = auto)' ""; (( WIZ_BACK )) && return 0
+      psk="$WIZ_VAL"
+      [[ -z "$psk" || ${#psk} -ge 16 ]] && break
+      err "FakeTCP needs a shared key of at least 16 characters."
+    done
+    [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "Copy the generated key to the other server and keep it private."; echo "   ${W}${psk}${N}"; }
+    return 0
+  fi
+  wask 'pre-shared key (use the same key on both servers)' 'free'
+  (( WIZ_BACK )) && return 0
+  psk="$WIZ_VAL"
+  if [[ "$psk" == free ]]; then warn "The default PSK 'free' is public. Use a unique private key on both peers for production."; fi
+}
+cn_license(){
+  [[ "$side" == "2" ]] || { lic_enabled="false"; return 3; }
+  lic_enabled="true"
+  wask 'license key' "${lic_key:-pengucloud}"; (( WIZ_BACK )) && return 0; lic_key="$WIZ_VAL"
+}
+valid_forward_port(){
+  [[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+}
+
+valid_forward_spec(){
+  local LC_ALL=C body opt src dst="" lo hi ip
+  local -a fields
+  read -ra fields <<< "$1"
+  body="${fields[0]}"
+  for opt in "${fields[@]:1}"; do
+    [[ "$opt" =~ ^(proxy_protocol|pp)=(true|false|1|0|t|f|T|F|TRUE|FALSE|True|False)$ ]] || return 1
+  done
+  case "$body" in tcp/*|udp/*) body="${body#*/}" ;; esac
+  src="$body"
+  if [[ "$body" == *=* ]]; then
+    src="${body%%=*}"; dst="${body#*=}"
+    [[ -n "$dst" ]] || return 1
+  elif [[ "$body" == *:* ]] && ! l4_is_ipv4 "${body%%:*}"; then
+    src="${body%%:*}"; dst="${body#*:}"
+    [[ -n "$dst" ]] || return 1
+  fi
+  if [[ "$src" == *:* ]]; then
+    ip="${src%:*}"; src="${src##*:}"
+    l4_is_ipv4 "$ip" || is_ipv6 "$ip" || return 1
+  fi
+  if [[ -n "$dst" ]]; then
+    if [[ "$dst" == *:* ]]; then
+      ip="${dst%:*}"; dst="${dst##*:}"
+      l4_is_ipv4 "$ip" || is_ipv6 "$ip" || return 1
+    fi
+    valid_forward_port "$dst" || return 1
+  fi
+  lo="${src%%-*}"; hi="${src#*-}"
+  valid_forward_port "$lo" && valid_forward_port "$hi" &&
+    (( 10#$hi >= 10#$lo && 10#$hi - 10#$lo < 1024 ))
+}
+
+# Append only complete, valid lines. Blank ends a list, never the whole
+# Iran configuration unless at least one TCP or UDP rule was collected.
+read_forward_list(){
+  local proto="$1" line spec lpp
+  local -a parts
+  while :; do
+    read -rp "  $proto ports (blank = done, b = back): " line || return 1
+    case "${line,,}" in b|back) WIZ_BACK=1; return 0 ;; esac
+    [[ -n "${line//[[:space:]]/}" ]] || return 0
+    if [[ "$line" == *, ]]; then err "Remove the trailing comma or enter another port."; continue; fi
+    IFS=',' read -ra parts <<< "$line"
+    local i
+    for i in "${!parts[@]}"; do
+      spec="${parts[i]}"
+      spec="${spec#"${spec%%[![:space:]]*}"}"
+      spec="${spec%"${spec##*[![:space:]]}"}"
+      if [[ "$proto" == UDP ]]; then spec="udp/${spec#udp/}"; fi
+      if ! valid_forward_spec "$spec"; then
+        err "Invalid $proto port. Use 1-65535, a range, or a mapping such as 443=10006. Re-enter this line."
+        continue 2
+      fi
+      parts[i]="$spec"
+    done
+    lpp=n
+    if [[ "$proto" == TCP && "$pp_gate" == y ]]; then
+      wyn '    proxy_protocol for these? (y/n)' n
+      (( WIZ_BACK )) && return 0
+      lpp="$WIZ_VAL"
+    fi
+    for spec in "${parts[@]}"; do
+      if [[ "$lpp" == y && "$spec" != udp/* && "$spec" != *pp=* && "$spec" != *proxy_protocol=* ]]; then spec+=" proxy_protocol=true"; fi
+      fspecs+="  \"${spec}\","
+      fspecs+=$'\n'
+      echo "  Pending validation: $spec"
+    done
+  done
+}
+
+read_forward_ports(){
+  local layer="$1" allow_udp="$2" pp_gate fspecs tcp
+  fwd_block=""
+  WIZ_BACK=0
+  echo "  Enter at least one forwarding port. Examples: 443,8080 or 200-300 or 443=10006."
+  while :; do
+    fspecs=""; pp_gate=n; tcp=y
+    if [[ "$layer" == L3 ]]; then
+      wyn 'Add TCP port forwards? (y/n)' y
+      (( WIZ_BACK )) && return 0
+      tcp="$WIZ_VAL"
+    fi
+    if [[ "$tcp" == y ]]; then
+      wyn '  proxy_protocol — send real client IP? (y/n)' n
+      (( WIZ_BACK )) && return 0
+      pp_gate="$WIZ_VAL"
+      read_forward_list TCP || return 1
+      (( WIZ_BACK )) && return 0
+    fi
+    if [[ "$allow_udp" == y ]]; then
+      wyn 'Add UDP port forwards? (y/n)' n
+      (( WIZ_BACK )) && return 0
+      if [[ "$WIZ_VAL" == y ]]; then
+        read_forward_list UDP || return 1
+        (( WIZ_BACK )) && return 0
+      fi
+    fi
+    if [[ -z "$fspecs" ]]; then
+      err "No forwarding ports entered. Add at least one port on the Iran server or press b to go back."
+      continue
+    fi
     fwd_block="[forward]
 proxy_protocol = false
 ports = [
-${_fspecs}]
+${fspecs}]
 "
+    return 0
+  done
+}
+
+cn_forward(){
+  fwd_block=""
+  [[ "$side" == "1" ]] || return 3
+  local allow_udp=y
+  if [[ "$transport" == dns || "$transport" == ssh ]]; then allow_udp=n; fi
+  echo "  Forward local ports to the other server through the tunnel."
+  read_forward_ports L3 "$allow_udp" || { err "Input ended. No configuration saved."; CN_ABORT=1; return 4; }
+  (( WIZ_BACK )) && return 0
+  if [[ "$fwd_block" == *'"udp/'* ]]; then ensure_nft; fi
+  return 0
+}
+
+# Validate the complete file with the same parser that will start this tunnel.
+# Older cores have no check mode. Do not start a second tunnel to validate it.
+save_config(){
+  local tmp="$1" conf="$2" usage
+  if [[ ! -s "$tmp" ]]; then
+    err "Configuration is empty. Check disk space and permissions."
+    return 1
+  fi
+  usage="$(timeout 5 "$BIN_PATH" -h 2>&1)" || { err "Cannot run the core. Check menu 6."; return 1; }
+  if [[ "$usage" == *"-check-config"* ]]; then
+    if ! timeout 10 "$BIN_PATH" -check-config -config "$tmp" >/dev/null; then
+      err "Configuration check failed. The previous file was not replaced."
+      return 1
+    fi
+  else
+    warn "This core checks configuration at startup. Verify the service in menu 3."
+  fi
+  mv -fT "$tmp" "$conf" || { err "Could not save $conf. Check disk space and permissions."; return 1; }
+  ok "Configuration saved: $conf"
+}
+
+start_configured_service(){
+  local id="$1" desc="$2" svc state
+  svc="$(svc_of "$id")"
+  if ! systemctl daemon-reload || ! systemctl enable --now "$svc" >/dev/null 2>&1; then
+    err "Could not start $id. Check systemctl status $svc and the logs in menu 2."
+    return 1
+  fi
+  sleep 2
+  state="$(systemctl is-active "$svc" 2>/dev/null)" || :
+  case "$state" in
+    active) ok "Service $id ($desc) is running. Check the peer connection in menu 3." ;;
+    activating) warn "Service $id is still starting. Check menu 3 again shortly." ;;
+    *) err "Service $id is ${state:-unavailable}. Check the logs in menu 2."; return 1 ;;
+  esac
+}
+
+prepare_dns_port(){
+  local dns_listeners
+  if ! dns_listeners="$(ss -ulnH 'sport = :53' 2>/dev/null)"; then
+    warn "Could not check UDP port 53. Check the DNS tunnel logs in menu 2."
+  elif [[ -n "$dns_listeners" ]]; then
+    if systemctl is-active --quiet systemd-resolved; then
+      mkdir -p /etc/systemd/resolved.conf.d
+      printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/pengu-nostub.conf
+      [[ -e /run/systemd/resolve/resolv.conf ]] && ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+      systemctl restart systemd-resolved; sleep 1
+    fi
+    if ! dns_listeners="$(ss -ulnH 'sport = :53' 2>/dev/null)"; then
+      warn "Could not confirm whether UDP port 53 is free."
+    elif [[ -n "$dns_listeners" ]]; then
+      warn "UDP/53 still in use — free it manually before the DNS tunnel can bind it"
+    else
+      ok "UDP port 53 is now available."
+    fi
   fi
 }
 
@@ -679,22 +1062,32 @@ configure_new(){
   local dw_lport="" dw_rport="" lic_enabled="false" lic_key="" fwd_block="" GO_L4=0 CN_ABORT=0
   local l4_kind=tcpfwd
   local _r_side _r_cat _r_tt _r_ipx _r_dir
-  wiz_run cn_side cn_cat cn_ensure cn_tuntype cn_ipxproto cn_icmp cn_dir cn_tunname cn_mtu cn_profile cn_workers cn_tunaddr cn_peer cn_ipxextra cn_portblock cn_pool cn_algo cn_health cn_psk cn_license cn_forward || return
+  wiz_run cn_side cn_cat cn_ensure cn_tuntype cn_ipxproto cn_icmp cn_dir cn_tunname cn_mtu cn_profile cn_workers cn_tunaddr cn_peer cn_ftlocal cn_ipxextra cn_portblock cn_pool cn_algo cn_health cn_psk cn_license cn_forward || return
   [[ "$CN_ABORT" == "1" ]] && { pause; return; }
   [[ "$GO_L4" == "1" ]] && { configure_l4 "$side" "$l4_kind"; return; }
   mkdir -p "$INSTALL_DIR"
   local conf; conf="${INSTALL_DIR}/${id}.toml"
+  if [[ "$side" == 1 && -z "$fwd_block" ]]; then err "No forwarding ports. Configuration not saved."; pause; return 1; fi
+  local tmpconf
+  tmpconf="$(mktemp "$INSTALL_DIR/.config.XXXXXX")" || { err "Cannot create a configuration in $INSTALL_DIR."; pause; return 1; }
   {
     echo "[transport]"
     if [[ "$is_ipx" == "1" ]]; then echo "type = \"ipx\""; else echo "type = \"${transport}\""; fi
     echo "mode = \"${role}\""
-    if [[ "$is_ipx" == "1" ]]; then echo "rekey_interval = 200"; fi
-    if [[ "$is_ipx" != "1" ]]; then
+    if [[ "$transport" == faketcp ]]; then
+      echo "listen = \"${src_ip}\""
+      echo "remote = \"${peer}\""
+      echo "port = ${port}"
+      echo "pool_connection = ${pool_conn}"
+      [[ -n "$bind_if" ]] && echo "bind_interface = \"${bind_if}\""
+    elif [[ "$is_ipx" == "1" ]]; then
+      echo "rekey_interval = 200"
+    else
       if [[ "$role" == "dualway" ]]; then
         echo "listen = \"0.0.0.0:${dw_lport}\""
-        echo "remote = \"${peer}:${dw_rport}\""
+        echo "remote = \"$(hostport "$peer" "$dw_rport")\""
       elif [[ "$role" == "server" ]]; then echo "listen = \"0.0.0.0:${port}\""
-      else echo "remote = \"${peer}:${port}\""; fi
+      else echo "remote = \"$(hostport "$peer" "$port")\""; fi
       echo "pool_connection = ${pool_conn}"
     fi
     echo ""
@@ -745,10 +1138,11 @@ configure_new(){
     if [[ -n "$fwd_block" ]]; then
       printf '%s\n' "$fwd_block"
     fi
-  } > "$conf"
-  ok "config: ${conf}"
+    echo "# End of configuration"
+  } > "$tmpconf" || { rm -f "$tmpconf"; err "Cannot write configuration. Check disk space and permissions."; pause; return 1; }
+  save_config "$tmpconf" "$conf" || { rm -f "$tmpconf"; pause; return 1; }
 
-  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF
+  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF || { err "Could not write the service file. Check $SERVICE_DIR permissions and disk space."; pause; return 1; }
 [Unit]
 Description=pengutunnel ${id} (${role})
 After=network-online.target
@@ -768,24 +1162,9 @@ StandardError=append:$(log_of "$id")
 WantedBy=multi-user.target
 EOF
   if [[ "$transport" == "dns" && "$role" == "server" && "$port" == "53" ]]; then
-    if ss -ulnp 2>/dev/null | grep -q ':53 '; then
-      if systemctl is-active --quiet systemd-resolved; then
-        mkdir -p /etc/systemd/resolved.conf.d
-        printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/pengu-nostub.conf
-        [[ -e /run/systemd/resolve/resolv.conf ]] && ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
-        systemctl restart systemd-resolved; sleep 1
-      fi
-      if ss -ulnp 2>/dev/null | grep -q ':53 '; then
-        warn "UDP/53 still in use — free it manually before the DNS tunnel can bind it"
-      else
-        ok "freed UDP/53 (disabled systemd-resolved stub listener)"
-      fi
-    fi
+    prepare_dns_port
   fi
-  systemctl daemon-reload
-  systemctl enable --now "$(svc_of "$id")" >/dev/null 2>&1
-  sleep 2
-  ok "tunnel ${W}${id}${N} (${role}/${transport}) — $(systemctl is-active "$(svc_of "$id")")"
+  start_configured_service "$id" "${role}/${transport}"
   echo "  ${D}config: ${conf}   log: $(log_of "$id")${N}"
   pause
 }
@@ -813,10 +1192,10 @@ configure_l4(){
   local side="$1" transport="${2:-tcpfwd}"   # the no-tun type: tcpfwd | tls | ws | wss
   local tls_sni="" tls_fp="chrome" _r_fp="" ws_path="" xh_path="" xh_cdn="" _r_kind="" reach="simple" cdn_domain="" cdn_rev=0
   local role; [[ "$side" == "1" ]] && role="server" || role="client"
-  [[ -x "$BIN_PATH" ]] || { install_prereqs; install_core || { pause; return; }; }
+  ensure_core || { pause; return; }
   core_at_least v5.0.2 && cdn_rev=1   # reverse through any CDN: the exit asks the Iran server its IP (v5.0.2)
   echo "  ${D}(tip: type ${W}b${N}${D} at any question to go back one step)${N}"
-  local ldir listens=0 port peer pool algo health psk tune_profile workers swin l4hdr="" id sidename pp_gate fspecs="" lic_key lic_block="" fwd_block=""
+  local ldir listens=0 port peer pool algo health psk tune_profile workers swin l4hdr="" id lic_key lic_block="" fwd_block=""
   local _r_dir="" _r_hdr="" spoof_names="" spoof_ttl=0 spoof_strict="n" edge_ip=""
   case "$transport" in tls) _r_kind=2;; ws) _r_kind=3;; wss) _r_kind=4;; xhttp) _r_kind=5;; xhttps) _r_kind=6;; *) _r_kind=1;; esac
   local step=kind
@@ -886,7 +1265,7 @@ configure_l4(){
     peerport)
       if [[ "$listens" == "1" ]]; then
         l4_http && echo "  ${D}Behind a CDN use a port it proxies (Cloudflare HTTPS: 443 2053 2083 2087 2096 8443; plain HTTP: 80 8080 8880 2052 2082 2086 2095).${N}"
-        if [[ "$role" == "server" ]]; then wask 'carrier listen port (Kharej dials this)' "${port:-443}"; else wask 'carrier listen port (the Iran edge dials this)' "${port:-443}"; fi
+        if [[ "$role" == "server" ]]; then wask_port 'carrier listen port (Kharej dials this)' "${port:-443}"; else wask_port 'carrier listen port (the Iran edge dials this)' "${port:-443}"; fi
         (( WIZ_BACK )) && { step=dir; continue; }; port="$WIZ_VAL"
       elif l4_cdn; then
         local _other=Kharej _who='the Kharej exit'
@@ -900,21 +1279,24 @@ configure_l4(){
         echo "  ${D}Optional: a clean CDN edge IP to dial instead of resolving the domain on this server.${N}"
         while :; do
           wask 'CDN edge IP to dial (blank = resolve the domain)' ""
-          (( WIZ_BACK )) || [[ -z "$WIZ_VAL" ]] || l4_is_ipv4 "$WIZ_VAL" && break
-          err "'${WIZ_VAL}' is not an IPv4 address"
+          WIZ_VAL="$(unbracket "$WIZ_VAL")"
+          (( WIZ_BACK )) || [[ -z "$WIZ_VAL" ]] || l4_is_ipv4 "$WIZ_VAL" || is_ipv6 "$WIZ_VAL" && break
+          err "'${WIZ_VAL}' is not an IP address"
         done
         (( WIZ_BACK )) && continue; edge_ip="$WIZ_VAL"
         local _cdn_ports="443 2053 2083 2087 2096 8443" _cdn_def=443
         [[ "$transport" == "ws" || "$transport" == "xhttp" ]] && { _cdn_ports="80 8080 8880 2052 2082 2086 2095"; _cdn_def=80; }
         echo "  ${D}Use a port your CDN proxies (Cloudflare ${transport}: ${_cdn_ports}); the ${_other} server listens on the SAME port.${N}"
-        wask "carrier port (${_who} listens on)" "${port:-$_cdn_def}"; (( WIZ_BACK )) && continue; port="$WIZ_VAL"
+        wask_port "carrier port (${_who} listens on)" "${port:-$_cdn_def}"; (( WIZ_BACK )) && continue; port="$WIZ_VAL"
       else
-        local _peer_q='peer public IP (the Iran edge)' _port_q='carrier port (the Iran edge listens on)'
-        [[ "$role" == "server" ]] && { _peer_q='peer public IP (the Kharej exit)'; _port_q='carrier port (the Kharej exit listens on)'; }
+        local _peer_q='peer public IP (the Iran edge; IPv4 or IPv6)' _port_q='carrier port (the Iran edge listens on)'
+        [[ "$role" == "server" ]] && { _peer_q='peer public IP (the Kharej exit; IPv4 or IPv6)'; _port_q='carrier port (the Kharej exit listens on)'; }
         wask_req "$_peer_q"; (( WIZ_BACK )) && { l4_has_reach && step=reach || step=dir; continue; }
-        l4_is_ipv4 "$WIZ_VAL" || l4_is_domain "$WIZ_VAL" || { err "'${WIZ_VAL}' is not an IP address"; continue; }
+        WIZ_VAL="$(unbracket "$WIZ_VAL")"
+        l4_is_ipv4 "$WIZ_VAL" || is_ipv6 "$WIZ_VAL" || l4_is_domain "$WIZ_VAL" || { err "'${WIZ_VAL}' is not an IP address (IPv4 or IPv6) or a domain name"; continue; }
         peer="$WIZ_VAL"
-        wask "$_port_q" "${port:-443}"; (( WIZ_BACK )) && { continue; }; port="$WIZ_VAL"
+        is_ipv6 "$peer" && ipv6_note
+        wask_port "$_port_q" "${port:-443}"; (( WIZ_BACK )) && { continue; }; port="$WIZ_VAL"
       fi
       step=profile ;;
     profile)
@@ -1043,69 +1425,23 @@ configure_l4(){
       fi
       step=health ;;
     health)
-      [[ "$side" == "1" ]] && sidename="iran" || sidename="kharej"
-      wask 'health port (also names the service)' "${health:-1234}"; (( WIZ_BACK )) && { step=algo; continue; }; health="$WIZ_VAL"; [[ -n "$health" ]] || health=1234
-      id="${sidename}${health}"
+      cn_health; (( WIZ_BACK )) && { step=algo; continue; }
       step=psk ;;
     psk)
-      wask 'pre-shared key (blank = auto)' ""; (( WIZ_BACK )) && { step=health; continue; }; psk="$WIZ_VAL"
-      [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "generated PSK — use the SAME on the other side:"; echo "   ${W}${psk}${N}"; }
+      cn_psk; (( WIZ_BACK )) && { step=health; continue; }
       step=fwdlic ;;
     fwdlic)
       if [[ "$role" == "server" ]]; then
-        echo "  ${D}Ports users hit on THIS server. Each is forwarded to the SAME port on${N}"
-        echo "  ${D}127.0.0.1 on Kharej (the exit). Comma-separated ok — a port, a range, or${N}"
-        echo "  ${D}PORT=FARPORT (e.g.  2096,2097  or  200-300  or  8000=9000).${N}"
-        fspecs=""
-        wyn '  proxy_protocol — send real client IP? (y/n)' 'n'; (( WIZ_BACK )) && { step=psk; continue; }; pp_gate="$WIZ_VAL"
-        [[ "$pp_gate" == "y" ]] && echo "  ${D}proxy_protocol is asked for EACH entry (default no); it is set per-port, not globally.${N}"
-        while true; do
-          local line; line="$(ask '  TCP ports e.g. 2096,2097 or 200-300 (blank = done)' '')"
-          [[ -z "$line" ]] && break
-          local lpp="false"
-          [[ "$pp_gate" == "y" && "$(ask_yn '    proxy_protocol for these? (y/n)' 'n')" == "y" ]] && lpp="true"
-          local parts; IFS=',' read -ra parts <<< "$line"
-          local s
-          for s in "${parts[@]}"; do
-            s="$(printf '%s' "$s" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-            [[ -z "$s" ]] && continue
-            if [[ "$lpp" == "true" && "$s" != *proxy_protocol=* && "$s" != *pp=* ]]; then s="$s proxy_protocol=true"; fi
-            fspecs="${fspecs}  \"${s}\",
-"
-            ok "  + ${s}"
-          done
-        done
-        # UDP ports (core 6.2.0+): each UDP user rides the same carriers as a TCP user.
-        if core_at_least v6.2.0; then
-          if [[ "$(ask_yn '  add UDP port-forward(s)? (y/n)' 'n')" == "y" ]]; then
-            echo "  ${D}UDP ports (e.g. WireGuard 51820, Hysteria, TUIC). Each goes to the SAME UDP port${N}"
-            echo "  ${D}on 127.0.0.1 on Kharej. Needs core v6.2.0+ on BOTH servers. No proxy_protocol.${N}"
-            while true; do
-              local uline; uline="$(ask '  UDP ports e.g. 51820 or 7000-7100 (blank = done)' '')"
-              [[ -z "$uline" ]] && break
-              local uparts; IFS=',' read -ra uparts <<< "$uline"
-              local us
-              for us in "${uparts[@]}"; do
-                us="$(printf '%s' "$us" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-                [[ -z "$us" ]] && continue
-                us="${us#udp/}"
-                fspecs="${fspecs}  \"udp/${us}\",
-"
-                ok "  + udp/${us}"
-              done
-            done
-          fi
-        else
-          echo "  ${D}UDP ports on a no-tun tunnel need core v6.2.0+ (update the core from the menu).${N}"
-        fi
-        [[ -n "$fspecs" ]] || { err "an edge needs at least one forward port"; continue; }
-        fwd_block="[forward]
-proxy_protocol = false
-ports = [
-${fspecs}]
-"
+        local allow_udp=n
+        if core_at_least v6.2.0; then allow_udp=y; fi
+        echo "  Forward local ports to the foreign server. Default destination: 127.0.0.1."
+        read_forward_ports L4 "$allow_udp" || { err "Input ended. No configuration saved."; return 1; }
+        (( WIZ_BACK )) && { step=psk; continue; }
       else
-        lic_block=""
+        wask 'license key' "${lic_key:-pengucloud}"; (( WIZ_BACK )) && { step=psk; continue; }; lic_key="$WIZ_VAL"
+        lic_block="[license]
+key = \"${lic_key}\"
+"
       fi
       break ;;
     esac
@@ -1113,6 +1449,9 @@ ${fspecs}]
 
   mkdir -p "$INSTALL_DIR"
   local conf="${INSTALL_DIR}/${id}.toml"
+  if [[ "$side" == 1 && -z "$fwd_block" ]]; then err "No forwarding ports. Configuration not saved."; pause; return 1; fi
+  local tmpconf
+  tmpconf="$(mktemp "$INSTALL_DIR/.config.XXXXXX")" || { err "Cannot create a configuration in $INSTALL_DIR."; pause; return 1; }
   {
     echo "[transport]"
     echo "type = \"${transport}\""
@@ -1120,8 +1459,8 @@ ${fspecs}]
     # Through a CDN the edge dials the clean edge IP (or the domain, resolved here) and sends
     # the domain as the SNI and the Host; otherwise the Host is left to the core (= the SNI).
     if [[ "$listens" == "1" ]]; then echo "listen = \"0.0.0.0:${port}\""
-    elif l4_cdn; then echo "remote = \"${edge_ip:-$cdn_domain}:${port}\""
-    else echo "remote = \"${peer}:${port}\""; fi
+    elif l4_cdn; then echo "remote = \"$(hostport "${edge_ip:-$cdn_domain}" "$port")\""
+    else echo "remote = \"$(hostport "$peer" "$port")\""; fi
     echo "pool_connection = ${pool}"
     [[ -n "$l4hdr" ]] && echo "l4_header = \"${l4hdr}\""
     if l4_tlsopt; then
@@ -1173,10 +1512,11 @@ ${fspecs}]
     echo "[logging]"
     echo "level = \"info\""
     if [[ -n "$fwd_block" ]]; then echo ""; printf '%s\n' "$fwd_block"; fi
-  } > "$conf"
-  ok "config: ${conf}"
+    echo "# End of configuration"
+  } > "$tmpconf" || { rm -f "$tmpconf"; err "Cannot write configuration. Check disk space and permissions."; pause; return 1; }
+  save_config "$tmpconf" "$conf" || { rm -f "$tmpconf"; pause; return 1; }
 
-  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF
+  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF || { err "Could not write the service file. Check $SERVICE_DIR permissions and disk space."; pause; return 1; }
 [Unit]
 Description=pengutunnel ${id} (${transport}/${role})
 After=network-online.target
@@ -1195,13 +1535,10 @@ StandardError=append:$(log_of "$id")
 [Install]
 WantedBy=multi-user.target
 EOF
-  systemctl daemon-reload
-  systemctl enable --now "$(svc_of "$id")" >/dev/null 2>&1
-  sleep 2
-  ok "tunnel ${W}${id}${N} (${role}/${transport}, ${ldir}) — $(systemctl is-active "$(svc_of "$id")")"
+  start_configured_service "$id" "${role}/${transport}, ${ldir}"
   echo "  ${D}config: ${conf}   log: $(log_of "$id")${N}"
   if [[ "$ldir" == "direct" ]]; then
-    echo "  ${D}direct needs core 3.21.0 or newer on BOTH servers; open port ${port} on the Kharej firewall.${N}"
+    echo "  ${D}Direct mode requires port ${port} to be reachable on the foreign server.${N}"
   fi
   pause
 }
@@ -1236,8 +1573,13 @@ manage_menu(){
     echo "  ${W}0${N}) Back"
     hr
     case "$(ask 'choose' '')" in
-      1) systemctl disable --now "$svc" 2>/dev/null; rm_icmp_rule "$id"; find "${SERVICE_DIR}" -maxdepth 1 -name "${svc}.service" -delete; find "$INSTALL_DIR" -maxdepth 1 \( -name "${id}.toml" -o -name "${id}.yaml" -o -name "${id}.log" \) -delete; systemctl daemon-reload; ok "removed ${id}"; pause; return ;;
-      2) systemctl restart "$svc"; ok "restarted"; pause ;;
+      1) if remove_unit "$id" && find "$INSTALL_DIR" -maxdepth 1 \( -name "${id}.toml" -o -name "${id}.yaml" -o -name "${id}.log" \) -delete && systemctl daemon-reload; then
+           ok "Removed service and files for ${id}."
+         else
+           err "Removal incomplete for $id. Check systemctl status $svc and files in $INSTALL_DIR."
+         fi
+         pause; return ;;
+      2) if systemctl restart "$svc" && systemctl is-active --quiet "$svc"; then ok "Restart requested. Check the connection in menu 3."; else err "Could not restart $id. Check the service logs in menu 2."; fi; pause ;;
       3) view_logs "$id" "$svc" ;;
       4) systemctl status "$svc" --no-pager -l 2>&1 | head -20; pause ;;
       0) return ;;
@@ -1258,6 +1600,23 @@ stop_reason(){
   line="${line#*⛔}"; line="${line%% — *}"
   echo "${line# }"
 }
+print_tun_mtu(){
+  local js="$1" val mode wg path label
+  val="$(sed -n 's/.*"tun_mtu":[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+  [[ -n "$val" ]] || return 0
+  mode="$(sed -n 's/.*"mtu_status":[[:space:]]*"\([a-z]*\)".*/\1/p' <<<"$js")"
+  wg="$(sed -n 's/.*"wireguard_ipv4_mtu":[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+  path="$(sed -n 's/.*"path_mtu":[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+  case "$mode" in
+    verified) label="Auto"; [[ -z "$path" ]] || label+=", path $path" ;;
+    pending)  label="Auto, path unconfirmed" ;;
+    stream)   label="Auto, stream" ;;
+    local)    label="Auto, local estimate" ;;
+    *)        label="Manual" ;;
+  esac
+  printf '      %-12s %s\n' "TUN MTU" "$val ($label)"
+  if [[ -n "$wg" ]]; then printf '      %-12s %s\n' "WG IPv4 max" "$wg"; fi
+}
 status_all(){
   banner
   local ids=(); mapfile -t ids < <(list_ids)
@@ -1265,7 +1624,7 @@ status_all(){
   echo "${W}Tunnel status${N}"; hr
   local id
   for id in "${ids[@]}"; do
-    local svc cf tn tunip h js st alive peers transport up why iface peer lport
+    local carriers reported_peers svc cf tn tunip h js st alive peers transport up why iface peer lport
     svc="$(svc_of "$id")"; cf="$(conf_of "$id")"
     tn="$(sed -n -e 's/^ *name *= *"\([^"]*\)".*/\1/p' -e 's/.*name: *\([A-Za-z0-9_-]*\).*/\1/p' "$cf" 2>/dev/null | head -1)"
     tunip="$(ip -br addr show "${tn:-peng$id}" 2>/dev/null | awk '{print $3}')"
@@ -1274,22 +1633,52 @@ status_all(){
     js=""; [[ "$st" == "active" && -n "$h" ]] && js="$(curl -s --max-time 2 "http://${h}/health" 2>/dev/null)"
     alive="$(sed -n 's/.*"alive":\([a-z]*\).*/\1/p' <<<"$js")"
     peers="$(sed -n 's/.*"peers":\([0-9]*\).*/\1/p' <<<"$js")"
+    carriers="$(sed -n 's/.*"connected_carriers":\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+    reported_peers="$peers"
+    if [[ -n "$carriers" ]]; then peers="$carriers"; fi
     transport="$(sed -n 's/.*"transport":"\([^"]*\)".*/\1/p' <<<"$js")"
     up="$(sed -n 's/.*"uptime_s":\([0-9]*\).*/\1/p' <<<"$js")"
     case "$st" in
       active)
         printf '  %s%-14s%s %s● running%s   %s\n' "$W" "$id" "$N" "$G" "$N" "${D}${transport}${N}"
-        if [[ -z "$js" ]]; then
+        if [[ "$h" == "127.0.0.1:0" ]]; then
+          printf '      %-12s %s\n' "connection" "Health check disabled. See the service logs in menu 2."
+        elif [[ -z "$js" ]]; then
           # Core v5.0.1+: a failed license / core check holds the next start (it never stops
           # for good); the reason is the last ⛔ line since the last full start.
           why="$(stop_reason "$svc")"
-          if [[ -n "$why" ]]; then printf '      %-12s %s\n' "connection" "${Y}waiting to check again${N} — ${why}"
-          else printf '      %-12s %s\n' "connection" "${Y}starting…${N}"; fi
-        elif [[ "$alive" == "true" ]]; then
-          printf '      %-12s %s\n' "connection" "${G}connected${N} · ${peers} carrier$([[ "$peers" == 1 ]] || echo s)"
+          if [[ -n "$why" ]]; then printf '      %-12s %s\n' "connection" "${Y}Last reported issue${N} — ${why}"
+          else printf '      %-12s %s\n' "connection" "${Y}Health check unavailable. Check health_port and the service logs in menu 2.${N}"; fi
+        elif [[ "$alive" == "false" && "$js" == *'"no_peer_traffic":true'* ]]; then
+          printf '      %-12s %s\n' "connection" "${R}Not connected. No traffic received from the peer. Check both services, firewalls and the protocol on both servers.${N}"
+        elif [[ "$js" == *'"proof_rejected":true'* ]]; then
+          printf '      %-12s %s\n' "connection" "${R}License proof rejected. Check both servers' logs and clocks.${N}"
+        elif [[ "$js" == *'"tun_mismatch":true'* ]]; then
+          printf '      %-12s %s\n' "connection" "${R}Tunnel address mismatch. Check [tun] on both servers.${N}"
+        elif [[ "$js" == *'"link_stale":true'* ]]; then
+          printf '      %-12s %s\n' "connection" "${R}No reply from the peer. Check traffic in both directions.${N}"
+        elif [[ "$carriers" == 0 && ( "$alive" == "true" || ( "$alive" == "false" && "$reported_peers" -gt 0 ) ) ]]; then
+          printf '      %-12s %s\n' "connection" "${Y}Reconnecting. No active peer links.${N}"
+        elif [[ "$alive" == "true" && ( "$js" == *'"data_blocked":true'* || "$js" == *'"handshake_pending":true'* ) ]]; then
+          # Older cores can set data_blocked on a silent datagram socket.
+          printf '      %-12s %s\n' "connection" "${Y}Waiting for tunnel handshake. Check traffic in both directions and both servers' logs.${N}"
+        elif [[ "$alive" == "true" && "$peers" -gt 0 && "$js" == *'"link_monitored":true'* && "$js" != *'"link_confirmed":true'* ]]; then
+          printf '      %-12s %s\n' "connection" "${Y}Waiting for peer confirmation. Check both servers' logs if this continues.${N}"
+        elif [[ "$alive" == "true" && -n "$peers" && "$peers" -gt 0 ]]; then
+          local label="${peers} open link"
+          [[ "$peers" == 1 ]] || label+="s"
+          if [[ "$js" == *'"link_confirmed":true'* ]]; then
+            label="Connected · $label"
+          fi
+          printf '      %-12s %s\n' "connection" "${G}${label}${N}"
+        elif [[ "$alive" == "false" && ( "$js" == *'"starting":true'* || ( "$js" != *'"starting":'* && -n "$up" && "$up" -lt 30 ) ) ]]; then
+          printf '      %-12s %s\n' "connection" "${Y}Waiting for the peer. Check again shortly.${N}"
+        elif [[ "$alive" != "false" ]]; then
+          printf '      %-12s %s\n' "connection" "${Y}Unexpected health response. Check health_port and the installed core.${N}"
         else
-          printf '      %-12s %s\n' "connection" "${R}not connected${N} — waiting for the other server"
+          printf '      %-12s %s\n' "connection" "${R}Not connected${N}. Check both services and firewalls. If this continues, try a different protocol on both servers."
         fi
+        print_tun_mtu "$js"
         [[ -n "$up" ]] && printf '      %-12s %s\n' "uptime" "$(fmt_dur "$up")"
         ;;
       activating)
@@ -1302,21 +1691,30 @@ status_all(){
           *"times in a row"*|*"the proof is for"*)
             printf '      %-12s %s\n' "fix" "correct the license, then menu 2 → Restart this tunnel" ;;
           *)
-            if au_enabled; then printf '      %-12s %s\n' "" "${D}auto core update is ON: it is started again within a minute${N}"
+            if systemctl is-active --quiet "${KP_UNIT}.timer" 2>/dev/null; then printf '      %-12s %s\n' "" "${D}Keepalive timer active. Check menu 2 if the service stays stopped.${N}"
             elif [[ "$why" == *"older than the required minimum"* ]]; then printf '      %-12s %s\n' "fix" "update the core on the other server, then menu 2 → Restart this tunnel"
             else printf '      %-12s %s\n' "fix" "menu 2 → Restart this tunnel"; fi ;;
         esac
         ;;
     esac
+    local peerlabel="peer IP" streams
+    if [[ "$js" == *'"peer_ips":'* ]]; then
+      peer="$(sed -n 's/.*"peer_ips":"\([0-9a-fA-F:.,]*\)".*/\1/p' <<<"$js")"
+      streams="$(sed -n 's/.*"open_streams":\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+      [[ -z "$peer" ]] || printf '      %-12s %s\n' "peer IP" "$peer"
+      [[ -z "$streams" ]] || printf '      %-12s %s\n' "streams" "$streams"
+    else
     peer="$(_peer_ip "$cf")"
     if [[ -z "$peer" ]]; then
       # A listener with no configured remote: show whoever is actually connected to the
       # carrier listen port (an established TCP carrier: tcp tun / tcpfwd / tls / ws / wss /
       # xhttp). Raw icmp/ipip/gre carry dst_ip in the config, so they never reach here.
+      peerlabel="TCP address"
       lport="$(sed -n 's/^ *listen *= *"[^"]*:\([0-9][0-9]*\)".*/\1/p' "$cf" 2>/dev/null | head -1)"
-      [[ -n "$lport" ]] && peer="$(ss -tnH "sport = :${lport}" 2>/dev/null | awk '$1=="ESTAB"{print $5}' | sed 's/:[0-9]*$//' | sort -u | paste -sd, -)"
+      [[ -n "$lport" ]] && peer="$(ss -tnH "sport = :${lport}" 2>/dev/null | awk '$1=="ESTAB"{print $5}' | _peer_host | sort -u | paste -sd, -)"
     fi
-    [[ -n "$peer" ]] && printf '      %-12s %s\n' "peer IP" "$peer"
+    [[ -n "$peer" ]] && printf '      %-12s %s\n' "$peerlabel" "$peer"
+    fi
     # The tun device name — only for an L3 (tun) tunnel, where the interface exists.
     iface="${tn:-peng$id}"
     ip link show "$iface" &>/dev/null && printf '      %-12s %s\n' "interface" "$iface"
@@ -1326,9 +1724,15 @@ status_all(){
   pause
 }
 
-update_core(){ banner; warn "Pinned offline v6.2.1 core. Upgrade with a newly reviewed bundle on BOTH peers."; pause; }
+bundle_update(){
+  banner
+  echo "This bundle pins core v9.0.6 and menu v$SCRIPT_VERSION."
+  echo "Run the latest run.sh from theneet0/PenguTunnel on both peers or install a new release ZIP."
+  pause
+}
+update_core(){ bundle_update; }
+update_script(){ bundle_update; }
 
-update_script(){ banner; warn "Use install.sh from a newly reviewed offline bundle."; pause; }
 AU_UNIT="pengu-core-autoupdate"
 AU_SCRIPT="${INSTALL_DIR}/autoupdate.sh"
 AU_LOG="${INSTALL_DIR}/autoupdate.log"
@@ -1336,77 +1740,62 @@ KP_UNIT="pengu-tunnel-keeper"
 KP_SCRIPT="${INSTALL_DIR}/keeper.sh"
 KP_LOG="${INSTALL_DIR}/keeper.log"
 au_enabled(){ systemctl is-enabled "${AU_UNIT}.timer" >/dev/null 2>&1; }
-au_write_script(){ return 1; }
-
-kp_install(){
-  mkdir -p "$INSTALL_DIR"
-  cat > "$KP_SCRIPT" <<'KPS'
-LOG=/root/pengutunnel/keeper.log
-log(){ echo "$(date '+%F %T') $*" >> "$LOG"; tail -n 200 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"; }
-exec 9>/run/pengu-tunnel-keeper.lock; flock -n 9 || exit 0
-flock -n /run/pengu-core-autoupdate.lock true 2>/dev/null || exit 0
-license_stop(){
-  local lf last
-  lf="$(systemctl cat "$1" 2>/dev/null | sed -n 's/^StandardOutput=[a-z]*://p' | tail -1)"
-  if [ -f "$lf" ]; then last="$(tail -n 500 "$lf" | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"
-  else last="$(journalctl -u "$1" -n 500 --no-pager -o cat 2>/dev/null | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"; fi
-  case "$last" in *"times in a row"*|*"the proof is for"*) return 0;; esac
-  return 1
-}
-for u in $(systemctl list-unit-files --type=service --no-legend 'pengutunnel-*.service' 2>/dev/null | awk '$2=="enabled"{print $1}'); do
-  case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in active|activating|reloading|deactivating) continue;; esac
-  license_stop "$u" && continue
-  systemctl reset-failed "$u" 2>/dev/null
-  n="${u%.service}"; n="${n#pengutunnel-}"
-  if systemctl start "$u" 2>/dev/null; then log "${n} was not running — started it again"
-  else log "${n} is not running and could not be started"; fi
-done
-KPS
-  chmod 755 "$KP_SCRIPT"
-  if [[ ! -f "${SERVICE_DIR}/${KP_UNIT}.service" || ! -f "${SERVICE_DIR}/${KP_UNIT}.timer" ]]; then
-    cat > "${SERVICE_DIR}/${KP_UNIT}.service" <<EOF
-[Unit]
-Description=pengutunnel tunnel keeper (starts a stopped tunnel again)
-[Service]
-Type=oneshot
-ExecStart=/bin/bash ${KP_SCRIPT}
-EOF
-    cat > "${SERVICE_DIR}/${KP_UNIT}.timer" <<EOF
-[Unit]
-Description=pengutunnel tunnel keeper (every minute)
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=1min
-AccuracySec=5s
-[Install]
-WantedBy=timers.target
-EOF
-    systemctl daemon-reload
-  fi
-  systemctl is-enabled "${KP_UNIT}.timer" >/dev/null 2>&1 || systemctl enable --now "${KP_UNIT}.timer" >/dev/null 2>&1
-}
-au_enable(){ warn "Automatic vendor updates are disabled for this pinned offline bundle."; return 1; }
-
 au_disable(){
+  rm -f /run/systemd/system/pengu-core-autoupdate.{service,timer}.d/60-pengu-sync.conf
   systemctl disable --now "${AU_UNIT}.timer" "${KP_UNIT}.timer" >/dev/null 2>&1
   rm -f "${SERVICE_DIR}/${AU_UNIT}.timer" "${SERVICE_DIR}/${AU_UNIT}.service" "$AU_SCRIPT" "${INSTALL_DIR}/autoupdate.failed" \
         "${SERVICE_DIR}/${KP_UNIT}.timer" "${SERVICE_DIR}/${KP_UNIT}.service" "$KP_SCRIPT"
   systemctl daemon-reload
 }
-auto_update_menu(){ banner; warn "Upgrade with a newly reviewed offline bundle on both peers."; pause; }
+au_running(){ systemctl is-active --quiet "${AU_UNIT}.timer" 2>/dev/null; }
+au_status(){
+  if au_enabled; then
+    if au_running; then echo "${G}ON${N}"
+    else echo "${Y}Enabled, timer stopped${N}"; fi
+  elif au_running; then echo "${Y}Running until reboot${N}"
+  else echo "${R}OFF${N}"; fi
+}
+auto_update_menu(){ bundle_update; }
 
-remove_core(){ banner; if [[ "$(ask_yn 'remove ALL tunnels + core? (y/n)' 'n')" == "y" ]]; then au_disable; for id in $(list_ids); do systemctl disable --now "$(svc_of "$id")" 2>/dev/null; rm_icmp_rule "$id"; find "${SERVICE_DIR}" -maxdepth 1 -name "pengutunnel-${id}.service" -delete; done; systemctl daemon-reload; find "$INSTALL_DIR" -mindepth 1 -delete 2>/dev/null; ok "removed /root/pengutunnel"; fi; pause; }
+remove_unit(){
+  local id="$1" svc
+  svc="$(svc_of "$id")"
+  if ! systemctl disable --now "$svc" 2>/dev/null; then
+    [[ ! -e "$SERVICE_DIR/$svc.service" ]] && ! systemctl is-active --quiet "$svc" || return 1
+  fi
+  rm_icmp_rule "$id" || :  # reports firewall failures separately from service removal
+  find "$SERVICE_DIR" -maxdepth 1 -name "$svc.service" -delete
+}
+remove_core(){
+  local id failed=0
+  banner
+  if [[ "$(ask_yn 'remove ALL tunnels + core? (y/n)' 'n')" == "y" ]]; then
+    au_disable || failed=1
+    for id in $(list_ids); do
+      remove_unit "$id" || { err "Could not remove the service for $id."; failed=1; }
+    done
+    systemctl daemon-reload || failed=1
+    if (( ! failed )) && find "$INSTALL_DIR" -mindepth 1 -delete; then
+      ok "Removed the core and tunnel files."
+    else
+      err "Removal incomplete. Check systemd services and files in $INSTALL_DIR before retrying."
+    fi
+  fi
+  pause
+}
 
 _ipl_enable(){
   local id="$1" conf="$2" mode peerip port
   if systemctl is-active x-ui >/dev/null 2>&1; then mode="watcher"; ok "x-ui detected on THIS server → role WATCHER (reads fail2ban, pushes bans)";
-  else mode="enforcer"; ok "no x-ui here → role ENFORCER (applies iptables bans at the ingress)"; fi
+  else mode="enforcer"; ok "x-ui is not running here → role ENFORCER (applies iptables bans at the ingress)"; fi
   if [[ "$(ask_yn "  use role '${mode}' for this server? (y/n)" 'y')" != "y" ]]; then
     [[ "$mode" == "watcher" ]] && mode="enforcer" || mode="watcher"
   fi
-  peerip="$(sed -n -e 's/^ *dst_ip *= *"\([^"]*\)".*/\1/p' -e 's/^ *remote *= *"\([^":]*\).*/\1/p' "$conf" 2>/dev/null | head -1)"
-  port="$(ask 'control port (tun tunnels use it inside the tunnel; tcpfwd opens it only to the other server)' '1055')"
-  strip_block "$conf" "xui_iplimit"
+  peerip="$(_peer_ip "$conf")"
+  wask_port 'control port' 1055
+  (( WIZ_BACK )) && return 0
+  port="$WIZ_VAL"
+  strip_block "$conf" "xui_iplimit" || { err "Could not edit $conf. Check file permissions and disk space."; pause; return 1; }
   {
     echo ""
     echo "[xui_iplimit]"
@@ -1418,24 +1807,32 @@ _ipl_enable(){
       sa="$peerip"; [[ -n "$sa" ]] || sa="$(ask_req 'ingress (Iran) public IP')"
       echo "jail = \"${jail}\""
       echo "poll_interval = 3"
-      echo "server_addr = \"${sa}:${port}\""
+      echo "server_addr = \"$(hostport "$(unbracket "$sa")" "$port")\""
       systemctl is-active fail2ban >/dev/null 2>&1 || warn "fail2ban is not active here — the watcher needs it (x-ui installs it)"
     else
       [[ -n "$peerip" ]] && echo "peer_ip = \"${peerip}\""
       echo "max_ban_minutes = 45"
       command -v iptables >/dev/null 2>&1 || warn "iptables not found — the enforcer needs it"
     fi
-  } >> "$conf"
-  systemctl restart "$(svc_of "$id")"
+  } >> "$conf" || { err "Could not save $conf. Check disk space and review the file before restarting."; pause; return 1; }
+  _ipl_restart "$id" || { pause; return 1; }
   ok "x-ui ip-limit ${W}${mode}${N} enabled on ${id} — $(systemctl is-active "$(svc_of "$id")")"
   echo "  ${D}Now enable the OTHER role on the other server (x-ui side = watcher, ingress = enforcer).${N}"
   pause
 }
+_ipl_restart(){
+  local svc
+  svc="$(svc_of "$1")"
+  if ! systemctl restart "$svc" || ! systemctl is-active --quiet "$svc"; then
+    err "Settings saved, but $1 did not restart successfully. Check the service logs in menu 2."
+    return 1
+  fi
+}
 _ipl_disable(){
   local id="$1" conf="$2"
   _ipl_enabled "$conf" || { warn "already disabled for ${id}"; pause; return; }
-  strip_block "$conf" "xui_iplimit"
-  systemctl restart "$(svc_of "$id")"   # SIGTERM → the enforcer flushes its iptables chain on the way out
+  strip_block "$conf" "xui_iplimit" || { err "Could not edit $conf. Check file permissions and disk space."; pause; return 1; }
+  _ipl_restart "$id" || { pause; return 1; }
   ok "x-ui ip-limit disabled on ${id} — $(systemctl is-active "$(svc_of "$id")")"
   pause
 }
@@ -1451,29 +1848,25 @@ _ipl_status(){
     echo "  jail         : $(_ipl_field "$conf" jail)"
     echo "  server_addr  : $(_ipl_field "$conf" server_addr)"
     echo; echo "  ${B}fail2ban jail banned (source of truth):${N}"
-    fail2ban-client status "$(_ipl_field "$conf" jail)" 2>/dev/null | sed -n 's/.*Banned IP list:[[:space:]]*/    /p'
+    fail2ban-client status "$(_ipl_field "$conf" jail)" 2>/dev/null | sed -n 's/.*Banned IP list:[[:space:]]*/    /p' || warn "Could not read the fail2ban jail. Check the jail name and service."
   else
     echo "  peer_ip      : $(_ipl_field "$conf" peer_ip)"
     echo; echo "  ${B}currently blocked at ingress (iptables ${W}PENGU-BANSYNC${N}${B}):${N}"
-    iptables -S PENGU-BANSYNC 2>/dev/null | sed -n 's/.*-s \([0-9.]*\).*-j DROP/    \1/p'
-    echo "  ${D}total blocked: $(iptables -S PENGU-BANSYNC 2>/dev/null | grep -c -- '-s ')${N}"
-    local _lsn; _lsn="$(ss -tlnH "sport = :${port}" 2>/dev/null | awk '{print $4}' | head -1)"
-    echo -n "  ban delivery : "
-    if _is_l4 "$conf"; then
-      # L4 (3.21.0+): bans ride inside the carriers; the port opens only to talk to a peer
-      # running a core older than 3.21.0. So "no port" is the normal, healthy state.
-      if [[ -n "$_lsn" ]]; then
-        echo "${Y}TCP control port ${port}${N} ${D}(the other server runs a core older than 3.21.0 — port open only to it)${N}"
-      else
-        echo "${G}in-band, inside the tunnel${N} ${D}(no public port — this is the normal state)${N}"
-      fi
+    local rules listeners
+    if rules="$(iptables -S PENGU-BANSYNC 2>/dev/null)"; then
+      awk '$1=="-A" && / -j DROP( |$)/ { for(i=3;i<NF;i++) if($i=="-s"){ print "    " $(i+1); n++; break } }
+           END {print "  total blocked: " n+0}' <<< "$rules"
     else
-      # tun tunnel: the control connection runs INSIDE the tunnel, bound to the tun IP.
-      if [[ -n "$_lsn" ]]; then
-        echo "${G}inside the tunnel${N} ${D}(control port ${port} on the tunnel IP ${_lsn%:*}, not public)${N}"
-      else
-        echo "${Y}waiting for the tunnel${N} ${D}(control port ${port} not up yet)${N}"
-      fi
+      warn "Blocked IP count unavailable. Check the PENGU-BANSYNC chain and iptables permissions."
+    fi
+    if ! listeners="$(ss -tlnH "sport = :${port}" 2>/dev/null)"; then
+      warn "Could not check TCP control port ${port}."
+    elif [[ -n "$listeners" ]]; then
+      echo "  TCP listener : $(awk 'NR==1{print $4}' <<< "$listeners")"
+    elif _is_l4 "$conf"; then
+      echo "  No TCP control listener. L4 normally sends bans inside the tunnel."
+    else
+      warn "No listener on TCP control port ${port}. Check the tunnel and IP-limit service."
     fi
   fi
   echo; echo "  ${B}recent bansync log:${N}"
@@ -1493,8 +1886,9 @@ xui_iplimit_menu(){
     echo "  ${W}${i}${N}) ${id}   [${st}]   $(systemctl is-active "$(svc_of "$id")" 2>/dev/null)"
     i=$((i+1))
   done
-  local sel; sel="$(ask 'select tunnel #' '1')"; [[ "$sel" =~ ^[0-9]+$ ]] || return
-  id="${ids[$((sel-1))]}"; [[ -n "$id" ]] || return
+  local sel; sel="$(ask 'select tunnel #' '1')"
+  [[ "$sel" =~ ^[1-9][0-9]{0,8}$ && "$sel" -le ${#ids[@]} ]] || return 1
+  id="${ids[$((sel-1))]}"
   local conf; conf="$(conf_of "$id")"; [[ -f "$conf" ]] || { err "config not found for ${id}"; pause; return; }
   while true; do
     banner
@@ -1522,12 +1916,12 @@ APT_SRC="/etc/apt/sources.list.d/ubuntu.sources"
 APT_BAK="/etc/apt/pengu-ubuntu-sources.bak"
 
 _apt_code(){ . /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-noble}"; }
-_bench_mirrors(){ local m t; for m in $1; do t="$(curl -o /dev/null -s -w '%{time_total}' --max-time 5 "${m}/dists/${2}/Release" 2>/dev/null)"; [[ -n "$t" && "$t" != 0.000000 ]] && echo "$t $m"; done; }
+_bench_mirrors(){ local m t; for m in $1; do t="$(curl -fL -o /dev/null -s -w '%{time_total}' --max-time 5 "${m}/dists/${2}/Release" 2>/dev/null)" || continue; [[ -n "$t" && "$t" != 0.000000 ]] && echo "$t $m"; done; }
 _bench_dns(){ local e pair ip name t0 t1; for e in $1; do pair="${e%%:*}"; ip="${pair%%,*}"; name="${e##*:}"; t0=$(date +%s%3N); if timeout 2 bash -c "exec 3<>/dev/tcp/${ip}/53" 2>/dev/null; then t1=$(date +%s%3N); echo "$((t1-t0)) $pair $name"; fi; done; }
 
 _set_mirror(){
-  [[ -f "$APT_BAK" ]] || cp -a "$APT_SRC" "$APT_BAK" 2>/dev/null
-  cat > "$APT_SRC" <<EOF
+  [[ -f "$APT_BAK" ]] || cp -a "$APT_SRC" "$APT_BAK" 2>/dev/null || { err "Could not back up $APT_SRC. Mirror unchanged."; return 1; }
+  cat > "$APT_SRC" <<EOF || { err "Could not write $APT_SRC. Check disk space and restore the backup."; return 1; }
 Types: deb
 URIs: ${1}/
 Suites: ${2} ${2}-updates ${2}-backports
@@ -1554,7 +1948,7 @@ _mirror_auto(){
     echo "no fast-enough foreign mirror (best=${bt:-none}s) - testing Iranian mirrors..."
     _bench_mirrors "$IRAN_MIRRORS" "$code" >> "$tmp"; sort -n "$tmp" -o "$tmp"
   fi
-  if [[ ! -s "$tmp" ]]; then err "no mirror reachable"; rm -f "$tmp"; return; fi
+  if [[ ! -s "$tmp" ]]; then err "No apt mirror responded. Check DNS and outbound access."; rm -f "$tmp"; return; fi
   head -6 "$tmp" | awk '{printf "   %8ss  %s\n",$1,$2}'
   local best; best="$(head -1 "$tmp" | awk '{print $2}')"; rm -f "$tmp"
   ok "fastest: $best"; _set_mirror "$best" "$code"
@@ -1564,10 +1958,10 @@ _mirror_manual(){
   local -a urls=(); local i=0 m
   for m in $FOREIGN_MIRRORS $IRAN_MIRRORS; do i=$((i+1)); urls[$i]="$m"; printf "  ${W}%2d${N}) %s\n" "$i" "$m"; done
   local n; n="$(ask 'pick mirror #' '1')"
-  [[ "$n" =~ ^[0-9]+$ && -n "${urls[$n]}" ]] || { err "invalid choice"; return; }
+  [[ "$n" =~ ^[0-9]+$ && -n "${urls[$n]}" ]] || { err "Choose a number from the list."; return; }
   ok "selected: ${urls[$n]}"; _set_mirror "${urls[$n]}" "$code"
 }
-_mirror_restore(){ if [[ -f "$APT_BAK" ]]; then cp -a "$APT_BAK" "$APT_SRC"; ok "restored Ubuntu default sources"; else warn "no pengu backup found"; fi; }
+_mirror_restore(){ if [[ -f "$APT_BAK" ]]; then cp -a "$APT_BAK" "$APT_SRC" && ok "Restored saved Ubuntu sources." || err "Could not restore $APT_SRC from $APT_BAK."; else warn "no pengu backup found"; fi; }
 best_mirror(){
   while true; do
     banner
@@ -1586,23 +1980,29 @@ best_mirror(){
 }
 
 _set_dns(){
-  [[ -f /etc/resolv.conf.pengu-orig ]] || cp -aL /etc/resolv.conf /etc/resolv.conf.pengu-orig 2>/dev/null
-  { echo "# set by pengutunnel installer"; echo "nameserver $1"; [[ -n "$2" ]] && echo "nameserver $2"; } > "/tmp/rc.$$"
-  rm -f /etc/resolv.conf; mv "/tmp/rc.$$" /etc/resolv.conf
+  [[ -f /etc/resolv.conf.pengu-orig ]] || cp -aL /etc/resolv.conf /etc/resolv.conf.pengu-orig 2>/dev/null || { err "Could not back up /etc/resolv.conf. DNS unchanged."; return 1; }
+  local tmp
+  tmp="$(mktemp /etc/resolv.conf.XXXXXX)" || { err "Cannot create a DNS configuration in /etc."; return 1; }
+  if ! printf '%s\n' "# set by pengutunnel installer" "nameserver $1" ${2:+"nameserver $2"} > "$tmp" ||
+      ! chmod 644 "$tmp" || ! mv -fT "$tmp" /etc/resolv.conf; then
+    rm -f "$tmp"
+    err "Could not save DNS settings. Check permissions and disk space in /etc."
+    return 1
+  fi
   ok "DNS set: $1${2:+, $2}"
 }
 _dns_auto(){
-  echo "testing famous foreign DNS first..."
+  echo "Testing international DNS servers..."
   local tmp; tmp="$(mktemp)"
   _bench_dns "$FOREIGN_DNS" | sort -n > "$tmp"
   local bt=""; [[ -s "$tmp" ]] && bt="$(head -1 "$tmp" | awk '{print $1}')"
   if [[ -n "$bt" && "$bt" -le "$DNS_GOOD" ]]; then
     :
   else
-    echo "no fast-enough foreign DNS (best=${bt:-none}ms) - testing Iranian DNS..."
+    echo "No fast response yet. Testing Iranian DNS servers..."
     _bench_dns "$IRAN_DNS" >> "$tmp"; sort -n "$tmp" -o "$tmp"
   fi
-  if [[ ! -s "$tmp" ]]; then err "no DNS reachable"; rm -f "$tmp"; return; fi
+  if [[ ! -s "$tmp" ]]; then err "No DNS server responded. Check network access to DNS port 53."; rm -f "$tmp"; return; fi
   head -6 "$tmp" | awk '{split($2,p,","); printf "   %5sms  %-11s %s + %s\n",$1,$3,p[1],p[2]}'
   local best nm; best="$(sed -n '1p' "$tmp" | awk '{print $2}')"; nm="$(sed -n '1p' "$tmp" | awk '{print $3}')"; rm -f "$tmp"
   ok "fastest: $nm"; _set_dns "${best%%,*}" "${best#*,}"
@@ -1611,10 +2011,10 @@ _dns_manual(){
   local -a pairs=() names=(); local i=0 e pair
   for e in $FOREIGN_DNS $IRAN_DNS; do pair="${e%%:*}"; i=$((i+1)); pairs[$i]="$pair"; names[$i]="${e##*:}"; printf "  ${W}%2d${N}) %-11s %s + %s\n" "$i" "${names[$i]}" "${pair%%,*}" "${pair#*,}"; done
   local n; n="$(ask 'pick DNS #' '1')"
-  [[ "$n" =~ ^[0-9]+$ && -n "${pairs[$n]}" ]] || { err "invalid choice"; return; }
+  [[ "$n" =~ ^[0-9]+$ && -n "${pairs[$n]}" ]] || { err "Choose a number from the list."; return; }
   ok "selected: ${names[$n]}"; _set_dns "${pairs[$n]%%,*}" "${pairs[$n]#*,}"
 }
-_dns_restore(){ if [[ -f /etc/resolv.conf.pengu-orig ]]; then rm -f /etc/resolv.conf; cp -a /etc/resolv.conf.pengu-orig /etc/resolv.conf; ok "resolv.conf restored"; else rm -f /etc/resolv.conf; ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null; systemctl restart systemd-resolved 2>/dev/null; ok "restored to systemd-resolved default"; fi; }
+_dns_restore(){ if [[ -f /etc/resolv.conf.pengu-orig ]]; then cp -a --remove-destination /etc/resolv.conf.pengu-orig /etc/resolv.conf && ok "resolv.conf restored" || err "DNS restore failed. Check /etc/resolv.conf."; else ln -sfT /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf 2>/dev/null && systemctl restart systemd-resolved 2>/dev/null && ok "restored to systemd-resolved default" || err "DNS restore failed. Check systemd-resolved and /etc/resolv.conf."; fi; }
 best_dns(){
   while true; do
     banner
@@ -1634,14 +2034,15 @@ best_dns(){
 
 ip_probe_both(){
   banner
+  ensure_core || { pause; return; }
   echo "${W}IP probe${N}"
   echo
   local peer; peer="$(ask 'Peer IP (the other server)' '')"
-  [[ -z "$peer" ]] && { err 'peer IP required'; pause; return; }
+  [[ -z "$peer" ]] && { err 'Enter the IP address of the other server.'; pause; return; }
   echo
   echo "${D}Source IPs — any mix of single, CIDR (1.2.3.0/28), range (1.2.3.5-1.2.3.10):${N}"
   local ranges; ranges="$(ask 'My source IPs' '')"
-  [[ -z "$ranges" ]] && { err 'source IPs required'; pause; return; }
+  [[ -z "$ranges" ]] && { err 'Enter a source IP, CIDR or IP range.'; pause; return; }
   echo
   echo "  ${G}1${N}) icmp   ${G}2${N}) ipip   ${G}3${N}) gre   ${G}4${N}) ah   ${G}5${N}) esp   ${G}6${N}) all"
   local protos
@@ -1665,24 +2066,81 @@ ip_probe_both(){
   pause
 }
 
+refresh_menu_info(){
+  local rows="$1" cols="$2" i up=0 line updates="" plain
+  local -a before=("${BANNER_INFO[@]}" "${BANNER_TAIL[@]}" "${options[@]}")
+  # Never position the cursor using the old layout after a resize.
+  [[ "$(stty size 2>/dev/null)" == "$rows $cols" ]] || return 0
+  banner_info "$cols"
+  # Count actual rows up from the prompt, including wraps on narrow terminals.
+  for ((i=${#before[@]}-1; i>=0; i--)); do
+    menu_text "${before[i]}"
+    ((up+=1+(${#plain}-1)/cols))
+    (( up < rows )) || break
+    (( i < ${#BANNER_INFO[@]} )) || continue
+    [[ "${before[i]}" != "${BANNER_INFO[i]}" ]] || continue
+    printf -v line '\e7\e[%dA\r%s\e[K\e8' "$up" "${BANNER_INFO[i]}"
+    updates+="$line"
+  done
+  if [[ -n "$updates" ]]; then printf '\e[?25l%s\e[?25h' "$updates"; fi
+}
 
 menu(){
+  local rows cols auto choice first shown next
+  local -a BANNER_INFO BANNER_TAIL options
   while true; do
-    banner
-    echo "  ${G}1. Configure a new tunnel${N}"
-    echo "  ${R}2. Tunnel management${N}"
-    echo "  ${B}3. Check tunnel status${N}"
-    echo "  ${B}4. x-ui IP-limit ban sync${N}"
-    echo "  ${B}5. Offline update policy${N} $(au_enabled && echo "${G}[ON]${N}" || echo "${R}[OFF]${N}")"
-    echo "  ${G}6. Update core${N}"
-    echo "  ${G}7. Update script${N}"
-    echo "  ${G}8. Remove core${N}"
-    echo "  ${B}9. Best apt mirror${N}"
-    echo "  ${B}10. Best DNS${N}"
-    echo "  ${B}11. IP probe${N}"
-    echo "  ${G}0. Exit${N}"
-    echo "${G}═══════════════════════════════════════════${N}"
-    case "$(ask 'Enter your choice [0-11]' '')" in
+    rows=0; cols=0
+    if [[ -t 0 && -t 1 && "${TERM:-dumb}" != dumb ]]; then
+      read -r rows cols < <(stty size 2>/dev/null) || { rows=0; cols=0; }
+    fi
+    auto="$(au_status)"
+    banner "$cols" "$auto"
+    options=(
+      "  ${G}1. Configure a new tunnel${N}"
+      "  ${R}2. Tunnel management${N}"
+      "  ${B}3. Check tunnel status${N}"
+      "  ${B}4. x-ui IP-limit ban sync${N}"
+      "  ${B}5. Auto core update (pinned)${N} [$auto]"
+      "  ${G}6. Core upgrade instructions${N}"
+      "  ${G}7. Script upgrade instructions${N}"
+      "  ${G}8. Remove core${N}"
+      "  ${B}9. Best apt mirror${N}"
+      "  ${B}10. Best DNS${N}"
+      "  ${B}11. IP probe${N}"
+      "  ${G}0. Exit${N}"
+      "${G}═══════════════════════════════════════════${N}"
+    )
+    printf '%s\n' "${options[@]}"
+    choice=""; first=""; shown="$SYS_GEO_PID/$SYS_CORE_PID/$SYS_VERSION_PID"
+    if (( cols >= 30 && rows > 17 )) && [[ "$shown" != "//" ]]; then
+      # Only the foreground reader writes to the terminal. Stop updating when typing starts.
+      printf '%sEnter your choice [0-11]%s: ' "$B" "$N"
+      while [[ "$shown" != "//" ]]; do
+        if IFS= read -rsn1 -t 0.2 first; then
+          break
+        elif (( $? <= 128 )); then
+          return 0
+        fi
+        collect_sysinfo
+        next="$SYS_GEO_PID/$SYS_CORE_PID/$SYS_VERSION_PID"
+        if [[ "$shown" != "$next" ]]; then
+          refresh_menu_info "$rows" "$cols"
+          shown="$next"
+        fi
+      done
+      if [[ -n "$first" ]]; then
+        IFS= read -re -i "$first" choice || return 0
+      elif [[ "$shown" == "//" ]]; then
+        read -r choice || return 0
+      else
+        printf '\n'
+        continue
+      fi
+    else
+      read -rp "${B}Enter your choice [0-11]${N}: " choice || return 0
+    fi
+    collect_sysinfo
+    case "$choice" in
       1) configure_new ;;
       2) manage_menu ;;
       3) status_all ;;
@@ -1699,23 +2157,6 @@ menu(){
   done
 }
 
-# Parse mirror flags if supplied
-_INSTALL_ARGS=()
-for _arg in "$@"; do
-  case "$_arg" in
-    --cdn|--jsdelivr) export PENGU_MIRROR="cdn" ;;
-    --iran|--ghproxy) export PENGU_MIRROR="iran" ;;
-    --github|--direct) export PENGU_MIRROR="github" ;;
-    --mirror=*) export PENGU_MIRROR="${_arg#*=}" ;;
-    *) _INSTALL_ARGS+=("$_arg") ;;
-  esac
-done
-if [[ ${#_INSTALL_ARGS[@]} -gt 0 ]]; then
-  set -- "${_INSTALL_ARGS[@]}"
-else
-  set --
-fi
-
 if [[ "${1:-}" == --check ]]; then
   (( $# == 1 )) || { err "Usage: bash install.sh --check"; exit 2; }
   chk_src="$BUNDLE_DIR/pengutunnel"
@@ -1724,7 +2165,7 @@ if [[ "${1:-}" == --check ]]; then
     err "Bundled binary checksum mismatch; nothing changed."; exit 1;
   }
   bash -n "${BASH_SOURCE[0]}" || exit 1
-  ok "Package verification passed: core v6.2.1 / installer v5.4.0"
+  ok "Package verification passed: core v9.0.6 / installer v10.0.7"
   exit 0
 fi
 
@@ -1738,21 +2179,28 @@ need_root
 if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != --repair-existing ]]; }; then
   err "Usage: bash install.sh [--repair-existing]"; exit 2
 fi
-if [[ "${1:-}" == --repair-existing ]]; then
-  rep_src="$BUNDLE_DIR/pengutunnel"
-  [[ -f "$rep_src" ]] || rep_src="$BIN_PATH"
-  if [[ ! -f "$rep_src" || "$(sha256sum "$rep_src" 2>/dev/null | awk '{print $1}')" != "$OFFLINE_SHA256" ]]; then
-    ensure_core || exit 1
-  fi
+if [[ -f "$BUNDLE_DIR/pengutunnel" ]] && ! verify_core "$BUNDLE_DIR/pengutunnel" && ! verify_core "$BIN_PATH"; then
+  err "Bundled binary checksum mismatch. Existing installation unchanged."
+  exit 1
 fi
-printf "${D}loading…${N}\r"
-load_sysinfo
-if au_enabled || systemctl is-active --quiet "${AU_UNIT}.timer" || systemctl is-active --quiet "${AU_UNIT}.service"; then
-  warn "Disabling the previous core updater to keep the reviewed offline binary installed."
+if au_enabled || au_running || systemctl is-active --quiet "${AU_UNIT}.service"; then
+  warn "Disabling the previous core updater to keep this release pinned."
   systemctl disable --now "${AU_UNIT}.timer" >/dev/null 2>&1 || exit 1
   systemctl stop "${AU_UNIT}.service" >/dev/null 2>&1 || exit 1
 fi
-if [[ "${1:-}" == --repair-existing ]]; then repair_existing; exit $?; fi
-ensure_core || exit 1
-
+mkdir -p "$INSTALL_DIR" || exit 1
+if [[ ! -x "$BIN_PATH" || ! "$BUNDLE_DIR/pengutunnel" -ef "$BIN_PATH" ]]; then
+  install_prereqs || exit 1
+fi
+if [[ "${1:-}" == --repair-existing ]]; then
+  repair_existing || exit 1
+else
+  ensure_core || exit 1
+fi
+if [[ ! "${BASH_SOURCE[0]}" -ef "$INSTALL_DIR/install.sh" ]]; then
+  install -m 755 "${BASH_SOURCE[0]}" "$INSTALL_DIR/install.sh" || exit 1
+fi
+install_shortcuts
+if [[ "${1:-}" == --repair-existing ]]; then exit 0; fi
+load_sysinfo
 menu

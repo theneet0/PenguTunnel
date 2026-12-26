@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# PenguTunnel Fast One-Click Installer & Runner (Cloudflare jsDelivr CDN Mirror)
+# PenguTunnel Fast One-Click Installer & Runner (jsDelivr CDN Mirror)
 # Repository: https://github.com/theneet0/PenguTunnel
-# Mirror: jsDelivr / Cloudflare CDN (Global High Speed & Unblocked)
-# Version: 6.2.1 (Offline Fix 1)
+# Mirror: jsDelivr CDN
+# Version: 9.0.6 / menu 10.0.7
 # ==============================================================================
 
 # Root check
@@ -14,7 +14,7 @@ fi
 
 # Architecture check
 ARCH="$(uname -m)"
-if [[ "$ARCH" != "x86_64" && "$ARCH" != "amd64" ]]; then
+if [[ "$(uname -s)" != Linux || "$ARCH" != x86_64 ]]; then
   echo -e "\033[31m[x] Error: Only Linux amd64 / x86_64 is supported.\033[0m" >&2
   exit 1
 fi
@@ -24,7 +24,9 @@ set -eo pipefail
 INSTALL_DIR="/root/pengutunnel"
 BIN_PATH="${INSTALL_DIR}/pengutunnel"
 SCRIPT_PATH="${INSTALL_DIR}/install.sh"
-OFFLINE_SHA256="b58e38316553b2fb06bbaeab050f07505e2aa93c563008b4665a6b34e77537f3"
+OFFLINE_SHA256="0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b"
+
+SCRIPT_SHA256="15fcca7a69e6139f99fe43c72e7a66e5f0bea48e3526823595fca08589ef710c"
 
 mkdir -p "$INSTALL_DIR"
 cd "$INSTALL_DIR"
@@ -85,6 +87,14 @@ download_file() {
   fi
 }
 
+# Verify both files before switching to a new release. Reject stale mirror responses.
+stage="$(mktemp -d "$INSTALL_DIR/.download.XXXXXXXX")"
+cleanup(){ rm -f -- "$stage/core" "$stage/core.dec" "$stage/menu"; rmdir "$stage" 2>/dev/null || :; }
+trap cleanup EXIT
+valid_menu(){
+  [[ -f "$1" && "$(sha256sum "$1" | awk '{print $1}')" == "$SCRIPT_SHA256" ]] && bash -n "$1"
+}
+
 # Check core binary
 need_core_dl=1
 if [[ -f "$BIN_PATH" ]]; then
@@ -95,42 +105,45 @@ if [[ -f "$BIN_PATH" ]]; then
 fi
 
 if [[ $need_core_dl -eq 1 ]]; then
-  echo -e "\033[36m[*] Dedicated jsDelivr CDN Mirror Active (Cloudflare Edge Network)\033[0m"
-  echo -e "\033[36m[*] Downloading PenguTunnel v6.2.1 core from jsDelivr CDN...\033[0m"
+  echo -e "\033[36m[*] Dedicated jsDelivr CDN Mirror Active (jsDelivr)\033[0m"
+  echo -e "\033[36m[*] Downloading PenguTunnel v9.0.6 core from jsDelivr CDN...\033[0m"
   CORE_URLS=(
-    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel.gz"
-    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/pengutunnel"
+    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/pengutunnel.gz"
+    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/pengutunnel"
     "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
     "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
     "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-    "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel.gz"
-    "https://github.com/theneet0/PenguTunnel/releases/download/v6.2.1/pengutunnel"
+    "https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/pengutunnel.gz"
+    "https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/pengutunnel"
     "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
   )
   core_success=0
   for url in "${CORE_URLS[@]}"; do
     echo -e "\033[33m[>] Trying CDN mirror: ${url}\033[0m"
-    rm -f "${BIN_PATH}.tmp"
-    if download_file "$url" "${BIN_PATH}.tmp" 300; then
+    rm -f "$stage/core"
+    if download_file "$url" "$stage/core" 300; then
       if [[ "$url" == *.gz ]]; then
         if command -v gzip >/dev/null 2>&1; then
-          gzip -dc "${BIN_PATH}.tmp" > "${BIN_PATH}.tmp.dec" 2>/dev/null && mv -f "${BIN_PATH}.tmp.dec" "${BIN_PATH}.tmp" || true
+          gzip -dc "$stage/core" > "$stage/core.dec" 2>/dev/null && mv -f "$stage/core.dec" "$stage/core" || true
         fi
       fi
-      downloaded_sha="$(sha256sum "${BIN_PATH}.tmp" 2>/dev/null | awk '{print $1}')"
+      downloaded_sha="$(sha256sum "$stage/core" 2>/dev/null | awk '{print $1}')"
       if [[ "$downloaded_sha" == "$OFFLINE_SHA256" ]]; then
-        mv -f "${BIN_PATH}.tmp" "$BIN_PATH"
-        chmod +x "$BIN_PATH" 2>/dev/null || true
+        chmod 755 "$stage/core"
+        if [[ "$(timeout 10 "$stage/core" -version 2>/dev/null)" != "pengutunnel v9.0.6" ]]; then
+          echo "The downloaded core cannot run on this server." >&2
+          exit 1
+        fi
         echo -e "\033[32m[ok] PenguTunnel core verified successfully (SHA256: ${OFFLINE_SHA256:0:16}...).\033[0m"
         core_success=1
         break
       else
         echo -e "\033[31m[!] Checksum mismatch for ${url}, trying next mirror...\033[0m"
-        rm -f "${BIN_PATH}.tmp"
+        rm -f "$stage/core"
       fi
     else
       echo -e "\033[33m[!] Connection failed for ${url}, trying next mirror...\033[0m"
-      rm -f "${BIN_PATH}.tmp"
+      rm -f "$stage/core"
     fi
   done
 
@@ -145,33 +158,42 @@ fi
 # Download/update install.sh
 echo -e "\033[36m[*] Fetching latest installer menu script via jsDelivr CDN...\033[0m"
 SCRIPT_URLS=(
-  "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/install.sh"
-  "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v6.2.1/install.sh"
+  "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/install.sh"
   "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
   "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
   "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
+  "https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/install.sh"
 )
 script_success=0
 for url in "${SCRIPT_URLS[@]}"; do
-  rm -f "${SCRIPT_PATH}.tmp"
-  if download_file "$url" "${SCRIPT_PATH}.tmp" 30; then
-    if bash -n "${SCRIPT_PATH}.tmp" >/dev/null 2>&1; then
-      mv -f "${SCRIPT_PATH}.tmp" "$SCRIPT_PATH"
-      chmod +x "$SCRIPT_PATH" 2>/dev/null || true
+  rm -f "$stage/menu"
+  if download_file "$url" "$stage/menu" 30; then
+    if valid_menu "$stage/menu"; then
+      chmod 755 "$stage/menu"
       script_success=1
       break
     else
-      rm -f "${SCRIPT_PATH}.tmp"
+      rm -f "$stage/menu"
     fi
   fi
 done
 
-if [[ $script_success -ne 1 ]]; then
-  if [[ ! -f "$SCRIPT_PATH" ]]; then
-    echo -e "\033[31m[x] Failed to download installer script.\033[0m" >&2
-    exit 1
-  fi
+if [[ "$script_success" != 1 ]] && ! valid_menu "$SCRIPT_PATH"; then
+  echo "No verified installer for this release. Existing files are unchanged." >&2
+  exit 1
 fi
+
+if (( need_core_dl )); then
+  if [[ -f "$BIN_PATH" ]]; then
+    cp -p "$BIN_PATH" "${BIN_PATH}.backup-$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  mv -fT "$stage/core" "$BIN_PATH"
+else
+  chmod 755 "$BIN_PATH"
+fi
+if (( script_success )); then mv -fT "$stage/menu" "$SCRIPT_PATH"; fi
+cleanup
+trap - EXIT
 
 # Create global shortcut 'pengu' and 'pengutunnel'
 create_shortcut() {

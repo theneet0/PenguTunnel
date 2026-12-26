@@ -1,121 +1,92 @@
-# PenguTunnel v6.2.1 (Offline Fix 1)
+# PenguTunnel v9.0.6
+
+**Linux x86_64 · Installer v10.0.7** · [Release ZIP](https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/PenguTunnel-9.0.6-linux-amd64.zip) · [SHA256SUMS](SHA256SUMS) · [English](#english-quick-start)
 
 <div dir="rtl">
 
-## 🐧 راهنمای نصب سریع و اجرای مستقیم با یک دستور
+## نصب و اجرای منو
 
-برای دانلود سریع آخرین هسته هماهنگ‌شده PenguTunnel (`v6.2.1`) و اسکریپت منو (`v5.4.0`) و اجرای فوری آن در سرور، یکی از دستورات زیر را به عنوان روت (`root`) در ترمینال اجرا کنید:
+روی هر دو سرور لینوکسی با معماری `x86_64` و `systemd`، با دسترسی روت یکی از دستورهای زیر را اجرا کنید. برای نصب از فایل، بخش نصب دستی را ببینید.
 
-### ۱. دستور اجرای مستقیم گیت‌هاب (پیشنهادی برای سرورهای خارج با دسترسی مستقیم):
+**گیت‌هاب مستقیم**
+
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run.sh)
 ```
-یا از طریق پایپ:
+
+**میرور jsDelivr**
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run.sh | bash
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/run-cdn.sh)
 ```
 
-### ۲. اسکریپت اختصاصی CDN کلودفلر / jsDelivr (بدون فیلتر، دانلود مستقیم هسته از CDN بدون لمس گیت‌هاب):
+**میرور GhProxy برای ایران**
+
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/run-cdn.sh)
-```
-یا از طریق پایپ:
-```bash
-curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/run-cdn.sh | bash
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/v9.0.6/run-iran.sh)
 ```
 
-### ۳. اسکریپت اختصاصی سرورهای داخل ایران / GhProxy (میرور ضد تحریم، دانلود مستقیم هسته از GhProxy):
-```bash
-bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run-iran.sh)
-```
-یا از طریق پایپ:
-```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run-iran.sh | bash
-```
-یا میرور جایگزین (در صورت اختلال موقت پروکسی):
-```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/run-iran.sh)
+اسکریپت‌های راه‌انداز هش هسته و منو را قبل از جایگزینی بررسی می‌کنند. برای باز کردن دوبارهٔ منو دستور `pengu` یا `pengutunnel` را بزنید. دستورات بالا با `curl | bash` هم قابل اجرا هستند.
+
+## تنظیم کلید مشترک
+
+در ساخت کانفیگ جدید TUN یا L4، اگر در مرحلهٔ کلید مشترک Enter بزنید، منو این مقدار را در بخش `[security]` می‌نویسد.
+
+```toml
+psk = "free"
 ```
 
----
+**کلید پیش‌فرض عمومی است.** برای استفادهٔ واقعی، یک کلید تصادفی و محرمانه انتخاب کنید و همان را در هر دو سمت وارد کنید. فیلد `[license].key` جداست. مقدار پیش‌فرض آن در منوی سرور خارج `pengucloud` است.
 
-### ⚡ میانبر اجرای منو در دفعات بعدی
-اسکریپت به صورت خودکار میانبر سراسری `pengu` را ثبت می‌کند. از این پس در هر کجای ترمینال فقط تایپ کنید:
+## ارتقا بدون تغییر کانفیگ‌های فعلی
+
+روی هر دو سرور اجرا کنید. اجرای این دستور ممکن است هنگام راه‌اندازی مجدد سرویس‌ها اتصال را برای مدت کوتاهی قطع کند.
+
 ```bash
-pengu
-```
-یا
-```bash
-pengutunnel
+bash <(curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run.sh) --repair-existing
 ```
 
----
+برای میرورها هم می‌توانید `--repair-existing` را به انتهای دستور نصب اضافه کنید. اسکریپت قبل از جایگزینی هستهٔ متفاوت نسخهٔ پشتیبان می‌گیرد. کانفیگ‌ها و کلیدهای قبلی باقی می‌مانند. سرویس‌های مدیریت‌شدهٔ فعال یا ناموفق دوباره راه‌اندازی می‌شوند. سرویس‌هایی که عمداً متوقف شده‌اند متوقف می‌مانند. پس از ارتقا وضعیت هر دو سمت را در گزینهٔ 3 منو بررسی کنید.
 
-### 📦 ویژگی‌های این نسخه (v6.2.1 Offline Fix 1 / Installer v5.4.0):
-- **رفع محدودیت لایسنس**: حذف کامل بررسی لایسنس و تایم‌اوت باینری، بدون نیاز به کلید یا ارتباط با سرور سازنده (پچ‌شده توسط CyberPatcher@).
-- **فوروارد ترافیک UDP در حالت بدون TUN**: قابلیت فوروارد پورت‌های UDP نظیر WireGuard، Hysteria و TUIC روی تونل بدون نیاز به کارت شبکه TUN (ویژگی جدید هسته 6.2.0+).
-- **ابزار اختصاصی تست سلامت مقصد TCP**: دستور تشخیص سریع و مستقیم با `bash install.sh --diagnose-target IPV4 PORT`.
-- **پایداری کامل Data Plane**: حل مشکل خطای انقضای اثبات لایسنس و خطای `lt2 required but data plane not bound`.
-- **فورواردر کرنلی nftables**: هدایت بهینه ترافیک UDP روی کرنل لینوکس از طریق قوانین nftables.
-- **دانلود و اجرای کاملاً خودکار و دوگانه CDN**: بررسی معماری سرور (x86_64)، تأیید صحت هش امنیتی باینری (SHA256)، رفع نیازمندی‌ها و بازکردن منوی مدیریتی با پشتیبانی مستقیم از دو CDN (شبکه ابری jsDelivr و GhProxy ایران).
-- **پشتیبانی کامل از سشن‌های تعاملی و پایپینگ**: عملکرد بی‌نقص با `curl | bash`، اتصال خودکار به `/dev/tty` بدون افتادن در لوپ بی‌پایان یا خطا در محیط‌های غیرتعاملی.
-- **حفظ تنظیمات قبلی**: در صورتی که نسخه قبلی پنگوتانل روی سرور داشته باشید، کانفیگ‌ها و کلیدهای PSK حفظ می‌شوند.
+## نصب دستی و بررسی فایل‌ها
 
----
+بستهٔ ZIP را استخراج کنید. فایل‌های `pengutunnel` و `install.sh` باید کنار هم بمانند. برای دریافت وابستگی‌های سیستم ممکن است اینترنت لازم باشد.
 
-### 🔐 اعتبارسنجی هش امنیتی (Checksums):
-| فایل | الگوریتم | مقدار SHA256 |
-|---|---|---|
-| `pengutunnel` | SHA-256 | `b58e38316553b2fb06bbaeab050f07505e2aa93c563008b4665a6b34e77537f3` |
-| `pengutunnel.gz` | SHA-256 | `e7a6e4d78f17574159ee0490a324858fe5e4c5e28760957fa6a6472d58235fec` |
-
----
-
-### 🛠 اجرای دستی (آفلاین بدون اینترنت):
-اگر بسته زیپ را دانلود کرده‌اید:
 ```bash
-cd PenguTunnel-6.2.1-Offline-Fix1-linux-amd64
+cd PenguTunnel-9.0.6-linux-amd64
+sha256sum -c SHA256SUMS
+bash install.sh --check
 sudo bash install.sh
 ```
 
-برای ارتقای تونل موجود بدون تغییر تنظیمات:
-```bash
-sudo bash install.sh --repair-existing
-```
+برای ارتقای نصب قبلی از داخل همین پوشه، دستور آخر را با `sudo bash install.sh --repair-existing` جایگزین کنید.
 
-بررسی یکپارچگی فایل‌ها:
-```bash
-bash install.sh --check
-```
+برای بررسی دسترسی TCP به مقصد، آدرس و پورت واقعی را جایگزین کنید.
 
-عیب‌یابی پورت و مقصد TCP در سرور خارج:
 ```bash
 bash install.sh --diagnose-target 10.20.0.2 111
 ```
 
+## سازگاری و آزمون‌ها
+
+- این بسته هسته و منو را روی نسخه‌های بالا نگه می‌دارد. برای ارتقا از راه‌انداز مخزن یا ZIP انتشار بعدی استفاده کنید. به‌روزرسانی خودکار هسته از سرورهای دیگر غیرفعال است.
+- گزینه‌های IL و XTP به هستهٔ `v10.0.4` یا بالاتر و FakeTCP به `v10.0.7` یا بالاتر نیاز دارند. منو در این نسخه جلوی انتخاب آن‌ها را می‌گیرد.
+- جزئیات آزمون محلی این نسخه در [TESTS.json](TESTS.json) ثبت شده است. نتایج نسخهٔ قبلی در [تگ v6.2.1](https://github.com/theneet0/PenguTunnel/blob/v6.2.1/TESTS.json) موجود است.
+
 </div>
 
----
+## English quick start
 
-## English Quick Start
+Run the GitHub, jsDelivr or GhProxy command above as root on both Linux amd64 hosts with systemd. Reopen the menu with `pengu`. For an upgrade, append `--repair-existing` to the runner command. This keeps existing configurations and restarts managed active or failed services. Expect a brief interruption.
 
-### 1. GitHub Direct (Recommended for servers outside Iran):
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run.sh)
-```
+For new TUN and L4 configurations, Enter sets `psk = "free"`. This value is public. Use the same private random key on both peers for production. The license prompt is separate. Core v9.0.6 does not support the menu's FakeTCP, IL or XTP options.
 
-### 2. Dedicated Cloudflare jsDelivr CDN (Unfiltered & High Speed - downloads directly from CDN):
-```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/run-cdn.sh)
-```
+For a local install, extract the release ZIP, run `sha256sum -c SHA256SUMS` and `bash install.sh --check` in the extracted folder, then run `sudo bash install.sh`. Use `sudo bash install.sh --repair-existing` to upgrade.
 
-### 3. Dedicated Iran GhProxy Mirror (For servers inside Iran):
-```bash
-bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/run-iran.sh)
-```
-or via fallback CDN mirror:
-```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@main/run-iran.sh)
-```
+## SHA-256
 
-After installation, simply type `pengu` anywhere in your terminal to open the management menu.
+| File | SHA-256 |
+| --- | --- |
+| `pengutunnel` | `0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b` |
+| `pengutunnel.gz` | `65d9ad6bf80266ab8e0732bc278f7ff648ee27d3b541f8688928edaf5de1012c` |
+| `install.sh` | `15fcca7a69e6139f99fe43c72e7a66e5f0bea48e3526823595fca08589ef710c` |
