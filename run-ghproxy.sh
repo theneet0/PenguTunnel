@@ -3,7 +3,7 @@
 # PenguTunnel Fast One-Click Installer & Runner (Iran GhProxy Anti-Censorship Mirror)
 # Repository: https://github.com/theneet0/PenguTunnel
 # Mirror: GhProxy Dedicated (Optimized for Servers Inside Iran)
-# Version: 9.0.6 / menu 10.0.7
+# Version: 10.0.7 / menu 10.0.7
 # ==============================================================================
 
 # Root check
@@ -24,9 +24,9 @@ set -eo pipefail
 INSTALL_DIR="/root/pengutunnel"
 BIN_PATH="${INSTALL_DIR}/pengutunnel"
 SCRIPT_PATH="${INSTALL_DIR}/install.sh"
-OFFLINE_SHA256="0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b"
+OFFLINE_SHA256="edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27"
 
-SCRIPT_SHA256="15fcca7a69e6139f99fe43c72e7a66e5f0bea48e3526823595fca08589ef710c"
+SCRIPT_SHA256="297885954467d302b31fe556ef5a65a4a54947a5eb40a91f889ef5ac6ac65607"
 
 mkdir -p "$INSTALL_DIR"
 cd "$INSTALL_DIR"
@@ -106,17 +106,17 @@ fi
 
 if [[ $need_core_dl -eq 1 ]]; then
   echo -e "\033[36m[*] Dedicated Iran / GhProxy Anti-Filter Mirror Active\033[0m"
-  echo -e "\033[36m[*] Downloading PenguTunnel v9.0.6 core via Iran GhProxy mirror...\033[0m"
+  echo -e "\033[36m[*] Downloading PenguTunnel v10.0.7 core via Iran GhProxy mirror...\033[0m"
   CORE_URLS=(
     "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel.gz"
     "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/pengutunnel.gz"
-    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/pengutunnel"
-    "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/pengutunnel.gz"
-    "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/pengutunnel"
+    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/pengutunnel.gz"
+    "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/pengutunnel"
+    "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/pengutunnel.gz"
+    "https://gh-proxy.com/https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/pengutunnel"
     "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
     "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/pengutunnel"
-    "https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/pengutunnel"
+    "https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/pengutunnel"
   )
   core_success=0
   for url in "${CORE_URLS[@]}"; do
@@ -131,7 +131,7 @@ if [[ $need_core_dl -eq 1 ]]; then
       downloaded_sha="$(sha256sum "$stage/core" 2>/dev/null | awk '{print $1}')"
       if [[ "$downloaded_sha" == "$OFFLINE_SHA256" ]]; then
         chmod 755 "$stage/core"
-        if [[ "$(timeout 10 "$stage/core" -version 2>/dev/null)" != "pengutunnel v9.0.6" ]]; then
+        if [[ "$(timeout 10 "$stage/core" -version 2>/dev/null)" != "pengutunnel v10.0.7" ]]; then
           echo "The downloaded core cannot run on this server." >&2
           exit 1
         fi
@@ -160,10 +160,10 @@ fi
 echo -e "\033[36m[*] Fetching latest installer menu script via Iran mirror...\033[0m"
 SCRIPT_URLS=(
   "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
-  "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/install.sh"
+  "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/install.sh"
   "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
   "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
-  "https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/install.sh"
+  "https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/install.sh"
 )
 script_success=0
 for url in "${SCRIPT_URLS[@]}"; do

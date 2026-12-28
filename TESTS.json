@@ -1,14 +1,14 @@
 {
   "passed": true,
-  "core_version": "9.0.6",
+  "core_version": "10.0.7",
   "installer_version": "10.0.7",
   "architecture": "linux-amd64",
-  "core_sha256": "0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b",
-  "installer_sha256": "15fcca7a69e6139f99fe43c72e7a66e5f0bea48e3526823595fca08589ef710c",
+  "core_sha256": "edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27",
+  "installer_sha256": "297885954467d302b31fe556ef5a65a4a54947a5eb40a91f889ef5ac6ac65607",
   "environment": "Isolated QEMU guest, Alpine Linux 6.12.115-0-virt, loopback only. systemctl calls and runner downloads simulated.",
   "checks": [
     "Bash syntax for installer and six runners",
-    "Core reports pengutunnel v9.0.6",
+    "Core reports pengutunnel v10.0.7",
     "Compressed core matches original bytes",
     "Installer --check and pengu --check",
     "--repair-existing retained a sample configuration and backed up a different binary",
@@ -25,5 +25,5 @@
     "The minimal VM lacked some kernel tuning sysctls. No throughput benchmarks performed.",
     "No live third-party mirror availability or license verification test."
   ],
-  "previous_report": "https://github.com/theneet0/PenguTunnel/blob/v6.2.1/TESTS.json"
+  "previous_report": "https://github.com/theneet0/PenguTunnel/blob/v9.0.6/TESTS.json"
 }

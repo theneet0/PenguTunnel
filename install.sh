@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# PenguTunnel v9.0.6 Linux amd64 / menu 10.0.7
+# PenguTunnel v10.0.7 Linux amd64 / menu 10.0.7
 BUNDLE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P || echo "/root/pengutunnel")"
-OFFLINE_SHA256="0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b"
+OFFLINE_SHA256="edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27"
 [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]] || { echo "Linux amd64 is required." >&2; exit 1; }
 command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required." >&2; exit 1; }
 set -o pipefail
@@ -161,7 +161,7 @@ cleanup_sysinfo(){
 load_sysinfo(){
   SYS_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1);exit}}')"
   SYS_IP6="$(ip -6 -o addr show scope global 2>/dev/null | awk 'NR==1 {split($4,a,"/");print a[1]}')"
-  SYS_LOC="local"; SYS_DC="offline"; CORE_LATEST="v9.0.6"
+  SYS_LOC="local"; SYS_DC="offline"; CORE_LATEST="v10.0.7"
   SYS_SESSION="$(mktemp -d "${TMPDIR:-/tmp}/pengu-info.XXXXXXXX")" || return 0
   trap cleanup_sysinfo EXIT
 }
@@ -343,9 +343,9 @@ verify_core(){
 
 # A standalone installer can recover the matching core from this repository.
 fetch_bundle_core(){
-  local raw="https://raw.githubusercontent.com/theneet0/PenguTunnel/v9.0.6"
-  local cdn="https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6"
-  local rel="https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6"
+  local raw="https://raw.githubusercontent.com/theneet0/PenguTunnel/v10.0.7"
+  local cdn="https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7"
+  local rel="https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7"
   local proxy="https://gh-proxy.com/$raw" mirror="${PENGU_MIRROR:-}" base tmp
   local -a urls
   if [[ -z "$mirror" && -r "$INSTALL_DIR/.mirror" ]]; then read -r mirror < "$INSTALL_DIR/.mirror"; fi
@@ -362,7 +362,7 @@ fetch_bundle_core(){
     fi
   done
   rm -f "$tmp/core" "$tmp/core.gz"; rmdir "$tmp"
-  err "No verified download. Place the v9.0.6 binary beside install.sh or rerun run.sh."
+  err "No verified download. Place the v10.0.7 binary beside install.sh or rerun run.sh."
   return 1
 }
 
@@ -371,13 +371,13 @@ install_core(){
   local source="${1:-$BUNDLE_DIR/pengutunnel}"
   if ! verify_core "$source"; then
     if verify_core "$BIN_PATH"; then chmod 755 "$BIN_PATH"; return; fi
-    err "Missing or incorrect bundle. Keep install.sh next to the v9.0.6 core or rerun run.sh."
+    err "Missing or incorrect bundle. Keep install.sh next to the v10.0.7 core or rerun run.sh."
     return 1
   fi
   if [[ -f "$BIN_PATH" ]] && ! verify_core "$BIN_PATH"; then
     cp -p "$BIN_PATH" "${BIN_PATH}.backup-$(date -u +%Y%m%dT%H%M%SZ)" || return 1
   fi
-  replace_bin "$source" v9.0.6 || { err "Cannot install the bundled v9.0.6 core."; return 1; }
+  replace_bin "$source" v10.0.7 || { err "Cannot install the bundled v10.0.7 core."; return 1; }
   ok "Core installed: $CORE_VER"
 }
 
@@ -424,7 +424,7 @@ repair_existing(){
       else err "$svc did not remain active; inspect journalctl -u $svc"; rc=1; fi
     else err "Could not restart $svc"; rc=1; fi
   done
-  if (( rc == 0 )); then ok "Core v9.0.6 installed; restarted=$restarted skipped=$skipped"
+  if (( rc == 0 )); then ok "Core v10.0.7 installed; restarted=$restarted skipped=$skipped"
   else err "Build installed, but one or more service operations failed; restarted=$restarted skipped=$skipped"; fi
   return "$rc"
 }
@@ -566,7 +566,7 @@ cn_tuntype(){
     6) transport=PGprotocol-NUM3 ;;
     7)
       if ! core_at_least v10.0.7; then
-        err "FakeTCP requires core v10.0.7 or newer on both servers. This bundle provides v9.0.6."
+        err "FakeTCP requires core v10.0.7 or newer on both servers. This bundle provides v10.0.7."
         CN_ABORT=1; return 4
       fi
       transport=faketcp
@@ -608,7 +608,7 @@ cn_ipxproto(){
       4) transport=gre;; 5) transport=ah;; 6) transport=esp;;
       7|8)
         if ! core_at_least v10.0.4; then
-          err "IL and XTP require core v10.0.4 or newer on both servers. This bundle provides v9.0.6."
+          err "IL and XTP require core v10.0.4 or newer on both servers. This bundle provides v10.0.7."
           CN_ABORT=1; return 4
         fi
         if [[ "$WIZ_VAL" == 7 ]]; then transport=il; else transport=xtp; fi
@@ -1726,7 +1726,7 @@ status_all(){
 
 bundle_update(){
   banner
-  echo "This bundle pins core v9.0.6 and menu v$SCRIPT_VERSION."
+  echo "This bundle pins core v10.0.7 and menu v$SCRIPT_VERSION."
   echo "Run the latest run.sh from theneet0/PenguTunnel on both peers or install a new release ZIP."
   pause
 }
@@ -2165,7 +2165,7 @@ if [[ "${1:-}" == --check ]]; then
     err "Bundled binary checksum mismatch; nothing changed."; exit 1;
   }
   bash -n "${BASH_SOURCE[0]}" || exit 1
-  ok "Package verification passed: core v9.0.6 / installer v10.0.7"
+  ok "Package verification passed: core v10.0.7 / installer v10.0.7"
   exit 0
 fi
 

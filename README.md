@@ -1,6 +1,6 @@
-# PenguTunnel v9.0.6
+# PenguTunnel v10.0.7
 
-**Linux x86_64 · Installer v10.0.7** · [Release ZIP](https://github.com/theneet0/PenguTunnel/releases/download/v9.0.6/PenguTunnel-9.0.6-linux-amd64.zip) · [SHA256SUMS](SHA256SUMS) · [English](#english-quick-start)
+**Linux x86_64 · Installer v10.0.7** · [Release ZIP](https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/PenguTunnel-10.0.7-linux-amd64.zip) · [SHA256SUMS](SHA256SUMS) · [English](#english-quick-start)
 
 <div dir="rtl">
 
@@ -17,13 +17,13 @@ bash <(curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/ru
 **میرور jsDelivr**
 
 ```bash
-bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v9.0.6/run-cdn.sh)
+bash <(curl -fsSL https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/run-cdn.sh)
 ```
 
 **میرور GhProxy برای ایران**
 
 ```bash
-bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/v9.0.6/run-iran.sh)
+bash <(curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/v10.0.7/run-iran.sh)
 ```
 
 اسکریپت‌های راه‌انداز هش هسته و منو را قبل از جایگزینی بررسی می‌کنند. برای باز کردن دوبارهٔ منو دستور `pengu` یا `pengutunnel` را بزنید. دستورات بالا با `curl | bash` هم قابل اجرا هستند.
@@ -53,7 +53,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/theneet0/PenguTunnel/main/ru
 بستهٔ ZIP را استخراج کنید. فایل‌های `pengutunnel` و `install.sh` باید کنار هم بمانند. برای دریافت وابستگی‌های سیستم ممکن است اینترنت لازم باشد.
 
 ```bash
-cd PenguTunnel-9.0.6-linux-amd64
+cd PenguTunnel-10.0.7-linux-amd64
 sha256sum -c SHA256SUMS
 bash install.sh --check
 sudo bash install.sh
@@ -70,8 +70,8 @@ bash install.sh --diagnose-target 10.20.0.2 111
 ## سازگاری و آزمون‌ها
 
 - این بسته هسته و منو را روی نسخه‌های بالا نگه می‌دارد. برای ارتقا از راه‌انداز مخزن یا ZIP انتشار بعدی استفاده کنید. به‌روزرسانی خودکار هسته از سرورهای دیگر غیرفعال است.
-- گزینه‌های IL و XTP به هستهٔ `v10.0.4` یا بالاتر و FakeTCP به `v10.0.7` یا بالاتر نیاز دارند. منو در این نسخه جلوی انتخاب آن‌ها را می‌گیرد.
-- جزئیات آزمون محلی این نسخه در [TESTS.json](TESTS.json) ثبت شده است. نتایج نسخهٔ قبلی در [تگ v6.2.1](https://github.com/theneet0/PenguTunnel/blob/v6.2.1/TESTS.json) موجود است.
+- گزینه‌های IL و XTP به هستهٔ `v10.0.4` یا بالاتر و FakeTCP به `v10.0.7` یا بالاتر نیاز دارند. این نسخه شرط هر سه را دارد. در FakeTCP کلید باید حداقل 16 کاراکتر باشد و با زدن Enter کلید تصادفی ساخته می‌شود.
+- جزئیات آزمون محلی این نسخه در [TESTS.json](TESTS.json) ثبت شده است. نتایج نسخهٔ قبلی در [تگ v9.0.6](https://github.com/theneet0/PenguTunnel/blob/v9.0.6/TESTS.json) موجود است.
 
 </div>
 
@@ -79,7 +79,7 @@ bash install.sh --diagnose-target 10.20.0.2 111
 
 Run the GitHub, jsDelivr or GhProxy command above as root on both Linux amd64 hosts with systemd. Reopen the menu with `pengu`. For an upgrade, append `--repair-existing` to the runner command. This keeps existing configurations and restarts managed active or failed services. Expect a brief interruption.
 
-For new TUN and L4 configurations, Enter sets `psk = "free"`. This value is public. Use the same private random key on both peers for production. The license prompt is separate. Core v9.0.6 does not support the menu's FakeTCP, IL or XTP options.
+For new TUN and L4 configurations, Enter sets `psk = "free"`. This value is public. Use the same private random key on both peers for production. The license prompt is separate. The core now meets the version requirements for FakeTCP, IL and XTP. FakeTCP requires at least 16 characters and generates a key on Enter.
 
 For a local install, extract the release ZIP, run `sha256sum -c SHA256SUMS` and `bash install.sh --check` in the extracted folder, then run `sudo bash install.sh`. Use `sudo bash install.sh --repair-existing` to upgrade.
 
@@ -87,6 +87,6 @@ For a local install, extract the release ZIP, run `sha256sum -c SHA256SUMS` and 
 
 | File | SHA-256 |
 | --- | --- |
-| `pengutunnel` | `0d9e537f5fc70cd02a3bf67d4429551630cb1271baae0229c3d14d1227ab032b` |
-| `pengutunnel.gz` | `65d9ad6bf80266ab8e0732bc278f7ff648ee27d3b541f8688928edaf5de1012c` |
-| `install.sh` | `15fcca7a69e6139f99fe43c72e7a66e5f0bea48e3526823595fca08589ef710c` |
+| `pengutunnel` | `edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27` |
+| `pengutunnel.gz` | `bf5ab63f2f4b1b13360ff1b65ddf0b7d99ca68dded73cce0adb4dd8e469d090a` |
+| `install.sh` | `297885954467d302b31fe556ef5a65a4a54947a5eb40a91f889ef5ac6ac65607` |
