@@ -1,15 +1,32 @@
-#!/usr/bin/env bash
-# PenguTunnel v10.0.7 Linux amd64 / menu 10.0.7
-BUNDLE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P || echo "/root/pengutunnel")"
-OFFLINE_SHA256="edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27"
-[[ "$(uname -s)" == "Linux" && "$(uname -m)" == "x86_64" ]] || { echo "Linux amd64 is required." >&2; exit 1; }
-command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required." >&2; exit 1; }
 set -o pipefail
 
-SCRIPT_VERSION="10.0.7"
+SCRIPT_VERSION="11.0.3"
 INSTALL_DIR="/root/pengutunnel"          # core + configs + logs all live here
 BIN_PATH="/root/pengutunnel/pengutunnel" # the core binary
 SERVICE_DIR="/etc/systemd/system"
+DOMAIN="${DOMAIN:-pg.pengucloud.net}"
+DOMAIN_MIRROR="${DOMAIN_MIRROR:-pg-ir.pengucloud.net}"
+DOMAIN_OLD="validate.pengucloud.net"
+DOMAIN_MIRROR_OLD="validate-ir.pengucloud.net"
+DL_PORT="${DL_PORT:-2096}"
+SELF_URL="https://${DOMAIN}:${DL_PORT}/install.sh"
+SELF_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/install.sh"
+# Core file per CPU: x86_64 keeps the plain name, arm64 servers get the -arm64 file.
+case "$(uname -m)" in
+  x86_64|amd64) CORE_SUF="" ;;
+  aarch64|arm64) CORE_SUF="-arm64" ;;
+  *) CORE_SUF="unsupported" ;;
+esac
+CORE_URL="${CORE_URL:-https://${DOMAIN}:${DL_PORT}/pengutunnel${CORE_SUF}}"
+CORE_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/pengutunnel${CORE_SUF}"
+LOCAL_CORE="${PENGU_LOCAL_CORE:-}"
+if [[ -z "$LOCAL_CORE" ]]; then
+  _offline_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  for _offline_c in "$_offline_dir/pengutunnel" "$_offline_dir/pengutunnel-cracked" "$_offline_dir/pengutunnel-linux-amd64"; do
+    if [[ -f "$_offline_c" ]]; then LOCAL_CORE="$_offline_c"; break; fi
+  done
+fi
+
 if [[ -t 1 ]]; then
   R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[36m'; M=$'\e[35m'; W=$'\e[1;37m'; D=$'\e[2m'; N=$'\e[0m'
 else R=""; G=""; Y=""; B=""; M=""; W=""; D=""; N=""; fi
@@ -29,7 +46,7 @@ _ipl_field(){ _ipl_block "$1" | sed -n "s/^ *$2 *= *\"\{0,1\}\([^\"]*\)\"\{0,1\}
 _tr_type(){ sed -n 's/^ *type *= *"\{0,1\}\([A-Za-z0-9_]*\)"\{0,1\}.*/\1/p' "$1" 2>/dev/null | head -1; }
 # true when the config is a no-tun L4 forward (tcpfwd and its wrapped tls/ws/wss/xhttp[s]
 # variants): its ban sync rides in-band, with no tun device and no public port.
-_is_l4(){ case "$(_tr_type "$1")" in tcpfwd|tcpmux|tls|ws|wss|xhttp|xhttps) return 0;; *) return 1;; esac; }
+_is_l4(){ case "$(_tr_type "$1")" in pgmax|pgmux|pgfast|tcpfwd|tcpmux|tls|ws|wss|xhttp|xhttps) return 0;; *) return 1;; esac; }
 # the peer's IP as the config knows it: ipx dst_ip, else transport remote (port stripped).
 # Accept ss endpoints, remote host:port and bare dst_ip literals.
 # A bare IPv6 address may end in a decimal hextet. Never strip it.
@@ -105,6 +122,16 @@ detect_cpu_mem(){
 
 need_root(){ [[ $EUID -eq 0 ]] || { err "run as root"; exit 1; }; }
 
+olddom(){ local u="${1//$DOMAIN_MIRROR/$DOMAIN_MIRROR_OLD}"; echo "${u//$DOMAIN/$DOMAIN_OLD}"; }
+fetch2(){
+  curl -fsSL --max-time 30 --connect-timeout 2 "$1" -o "$3" 2>/dev/null && return 0
+  curl -fsSL --max-time 30 --connect-timeout 6 "$2" -o "$3" 2>/dev/null && return 0
+  curl -fsSL --max-time 30 --connect-timeout 6 "$(olddom "$2")" -o "$3" 2>/dev/null && return 0
+  curl -fsSL --max-time 30 --connect-timeout 6 "$(olddom "$1")" -o "$3"
+}
+
+VERSION_URL="https://${DOMAIN}:${DL_PORT}/version"
+VERSION_URL_MIR="https://${DOMAIN_MIRROR}:${DL_PORT}/version"
 SYS_IP=""; SYS_IP6=""; SYS_LOC=""; SYS_DC=""; CORE_LATEST=""
 core_version(){
   local line bin="${1:-$BIN_PATH}"
@@ -144,13 +171,105 @@ SYS_GEO_PID=""; SYS_VERSION_PID=""
 route_source(){
   ip -o "-$1" route get "$2" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}'
 }
+public_v4(){
+  l4_is_ipv4 "$1" || return 1
+  local a b rest
+  IFS=. read -r a b rest <<< "$1"
+  (( a>0 && a<224 && a!=10 && a!=127 && !(a==100 && b>=64 && b<=127) &&
+     !(a==169 && b==254) && !(a==172 && b>=16 && b<=31) && !(a==192 && b==168) ))
+}
+
+ripe_get(){
+  curl -fsS "-$1" --connect-timeout 3 --max-time 8 --max-filesize 1048576 \
+    "https://stat.ripe.net/data/$2" 2>/dev/null
+}
+
+# Query the registry for the displayed IP only. Consider the most specific
+# matching allocation and route, not a parent block's country or origin.
+ripe_info(){
+  ripe_get "$1" "whois/data.json?resource=$2" | python3 -I -c '
+import ipaddress as ip, json, re, sys
+addr = ip.ip_address(sys.argv[1])
+data = json.load(sys.stdin)["data"]
+if ip.ip_address(data["resource"]) != addr:
+    sys.exit(1)
+def matches(group, keys):
+    for record in data.get(group, []):
+        fields = {v["key"].lower(): v["value"] for v in record}
+        for key in keys:
+            for val in fields.get(key, "").split(","):
+                try:
+                    if " - " in val:
+                        lo, hi = map(ip.ip_address, val.split(" - "))
+                        if lo <= addr <= hi:
+                            yield int(hi)-int(lo)+1, fields
+                    else:
+                        net = ip.ip_network(val.strip(), strict=False)
+                        if addr in net:
+                            yield net.num_addresses, fields
+                except (ValueError, TypeError):
+                    continue
+alloc = min(matches("records", ("inetnum","inet6num","cidr","netrange")), key=lambda r:r[0], default=(0,{}))[1]
+country = alloc.get("country","").strip().upper()
+if not re.fullmatch("[A-Z]{2}",country):
+    country = ""
+name = re.sub("[^A-Za-z0-9 ._()+/-]", "", alloc.get("netname",""))[:80].strip()
+routes = list(matches("irr_records", ("route","route6")))
+size = min((n for n,_ in routes), default=0)
+origins = {str(r.get("origin","")).upper().lstrip("AS") for n,r in routes if n==size}
+asn = origins.pop() if len(origins)==1 else ""
+network = " ".join(filter(None, ["AS"+asn if re.fullmatch("[0-9]{1,10}",asn) else "",name]))
+if not country and not network:
+    sys.exit(1)
+print(country+"|"+network)
+' "$2"
+}
+
+refresh_geo(){
+  local addr="$SYS_IP" family=4
+  if [[ -z "$addr" && -n "$SYS_IP6" && -z "$SYS_LOCAL4" ]]; then
+    addr="$SYS_IP6"; family=6
+  elif [[ -z "$addr" ]]; then
+    # Discover the external address when the local route uses NAT.
+    addr="$(ripe_get 4 whats-my-ip/data.json | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["data"]["ip"])')" || return 1
+    public_v4 "$addr" || return 1
+    printf '%s\n' "$addr" > "$SYS_SESSION/public"
+  fi
+  ripe_info "$family" "$addr" | tr -d '\r' > "$SYS_SESSION/network"
+}
+
+refresh_latest(){
+  return 0
+  local url latest
+  for url in "$VERSION_URL_MIR" "$VERSION_URL" "$(olddom "$VERSION_URL_MIR")"; do
+    latest="$(curl -fsS --connect-timeout 2 --max-time 3 "$url" 2>/dev/null)" || continue
+    [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    printf '%s\n' "$latest" > "$SYS_SESSION/version"
+    return 0
+  done
+}
+
 collect_sysinfo(){
-  local checked version
+  local addr latest checked version country network
   if [[ -n "$SYS_CORE_PID" ]] && ! kill -0 "$SYS_CORE_PID" 2>/dev/null; then
     SYS_CORE_PID=""
     if [[ -s "$SYS_SESSION/checked" ]] && IFS='|' read -r checked version < "$SYS_SESSION/checked" && [[ "$checked" == "$CORE_VER_KEY" ]]; then
       if [[ -n "$version" ]]; then CORE_VER="$version"; else CORE_FAILED_KEY="$checked"; fi
     fi
+  fi
+  if [[ -n "$SYS_GEO_PID" ]] && ! kill -0 "$SYS_GEO_PID" 2>/dev/null; then
+    SYS_GEO_PID=""
+    if [[ -s "$SYS_SESSION/public" ]] && read -r addr < "$SYS_SESSION/public" && public_v4 "$addr"; then SYS_IP="$addr"; fi
+    if [[ -s "$SYS_SESSION/network" ]] &&
+       IFS='|' read -r country network < "$SYS_SESSION/network" &&
+       [[ ( "$country" =~ ^[A-Z]{2}$ || -z "$country" ) && "$network" != *[[:cntrl:]]* ]]; then
+      SYS_LOC="$country"; SYS_DC="$network"
+      [[ "$SYS_LOC" != IR ]] || SYS_LOC=Iran
+    fi
+  fi
+  if [[ -n "$SYS_VERSION_PID" ]] && ! kill -0 "$SYS_VERSION_PID" 2>/dev/null; then
+    SYS_VERSION_PID=""
+    if [[ -z "$CORE_LATEST" && -s "$SYS_SESSION/version" ]] && read -r latest < "$SYS_SESSION/version" && [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then CORE_LATEST="$latest"; fi
   fi
 }
 cleanup_sysinfo(){
@@ -159,11 +278,21 @@ cleanup_sysinfo(){
   rmdir -- "$SYS_SESSION" 2>/dev/null || :
 }
 load_sysinfo(){
-  SYS_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src") {print $(i+1);exit}}')"
-  SYS_IP6="$(ip -6 -o addr show scope global 2>/dev/null | awk 'NR==1 {split($4,a,"/");print a[1]}')"
-  SYS_LOC="local"; SYS_DC="offline"; CORE_LATEST="v10.0.7"
+  local addr
+  SYS_IP=""; SYS_IP6=""; SYS_LOC=""; SYS_DC=""
+  SYS_LOCAL4="$(route_source 4 1.1.1.1)" || SYS_LOCAL4=""
+  public_v4 "$SYS_LOCAL4" && SYS_IP="$SYS_LOCAL4"
+  addr="$(route_source 6 2606:4700:4700::1111)" || addr=""
+  if is_ipv6 "$addr" && [[ "$addr" == [23]* ]]; then SYS_IP6="$addr"; fi
+  # This launch only. No previous session can supply these values.
   SYS_SESSION="$(mktemp -d "${TMPDIR:-/tmp}/pengu-info.XXXXXXXX")" || return 0
   trap cleanup_sysinfo EXIT
+  if command -v python3 >/dev/null 2>&1; then
+    (umask 077; refresh_geo) </dev/null >/dev/null 2>&1 &
+    SYS_GEO_PID=$!
+  fi
+  (umask 077; refresh_latest) </dev/null >/dev/null 2>&1 &
+  SYS_VERSION_PID=$!
 }
 
 # Measure the visible cells of a menu line, including in a byte-oriented locale.
@@ -337,144 +466,85 @@ replace_bin(){
   return 1
 }
 
-verify_core(){
-  [[ -f "$1" && "$(sha256sum "$1" | awk '{print $1}')" == "$OFFLINE_SHA256" ]]
+# Keep the checksum and payload from one mirror, even during a rolling release.
+download_core(){
+  local url="$1" file="$2" wait="$3" rate="$4" seconds="$5" want
+  want="$(curl -fsSL --connect-timeout "$wait" --max-time 8 "${url}.sha256" 2>/dev/null)" || return 1
+  want="${want%%[[:space:]]*}"
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || return 1
+  curl -fsSL --max-time 300 --connect-timeout "$wait" --speed-limit "$rate" --speed-time "$seconds" "$url" -o "$file" || return 1
+  [[ "$(sha256sum "$file" | cut -c1-64)" == "$want" ]]
 }
-
-# A standalone installer can recover the matching core from this repository.
-fetch_bundle_core(){
-  local raw="https://raw.githubusercontent.com/theneet0/PenguTunnel/v10.0.7"
-  local cdn="https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7"
-  local rel="https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7"
-  local proxy="https://gh-proxy.com/$raw" mirror="${PENGU_MIRROR:-}" base tmp
-  local -a urls
-  if [[ -z "$mirror" && -r "$INSTALL_DIR/.mirror" ]]; then read -r mirror < "$INSTALL_DIR/.mirror"; fi
-  case "$mirror" in
-    iran|ghproxy) urls=("$proxy" "$cdn" "$rel" "$raw") ;;
-    cdn|jsdelivr) urls=("$cdn" "$proxy" "$rel" "$raw") ;;
-    *) urls=("$rel" "$raw" "$cdn" "$proxy") ;;
-  esac
-  tmp="$(mktemp -d)" || return 1
-  for base in "${urls[@]}"; do
-    if curl -fsSL --connect-timeout 6 --max-time 300 "$base/pengutunnel.gz" -o "$tmp/core.gz" &&
-       gzip -dc "$tmp/core.gz" > "$tmp/core" && verify_core "$tmp/core" && install_core "$tmp/core"; then
-      rm -f "$tmp/core" "$tmp/core.gz"; rmdir "$tmp"; return 0
-    fi
-  done
-  rm -f "$tmp/core" "$tmp/core.gz"; rmdir "$tmp"
-  err "No verified download. Place the v10.0.7 binary beside install.sh or rerun run.sh."
-  return 1
-}
-
 
 install_core(){
-  local source="${1:-$BUNDLE_DIR/pengutunnel}"
-  if ! verify_core "$source"; then
-    if verify_core "$BIN_PATH"; then chmod 755 "$BIN_PATH"; return; fi
-    err "Missing or incorrect bundle. Keep install.sh next to the v10.0.7 core or rerun run.sh."
-    return 1
+  if [[ "$CORE_SUF" == "unsupported" ]]; then err "this CPU ($(uname -m)) is not supported"; return 1; fi
+  if [[ -n "$LOCAL_CORE" && -f "$LOCAL_CORE" ]]; then
+    echo "Installing bundled offline core from $LOCAL_CORE ..."
+    if replace_bin "$LOCAL_CORE" "${1:-}"; then ok "Core installed: $CORE_VER"; return 0; fi
+    err "Could not install the bundled core from $LOCAL_CORE."; return 1
   fi
-  if [[ -f "$BIN_PATH" ]] && ! verify_core "$BIN_PATH"; then
-    cp -p "$BIN_PATH" "${BIN_PATH}.backup-$(date -u +%Y%m%dT%H%M%SZ)" || return 1
+  if [[ "$CORE_SUF" == "unsupported" ]]; then err "this CPU ($(uname -m)) is not supported — the core is built for x86_64 and arm64"; return 1; fi
+  local tmp src archive url downloaded=0 expected="${1:-}"
+  local u1="$CORE_URL" u2="$CORE_URL_MIR"
+  if [[ "$SYS_LOC" == "IR" || "$SYS_LOC" == "Iran" ]]; then u1="$CORE_URL_MIR"; u2="$CORE_URL"; fi
+  tmp="$(mktemp -d)" || { err "Cannot create a temporary download directory. Check free disk space."; return 1; }
+  archive="$tmp/core"
+  for url in "$u1" "$u2" "$(olddom "$u1")" "$(olddom "$u2")"; do
+    echo "Downloading core from $url ..."
+    if [[ "$url" == "$CORE_URL_MIR" || "$url" == "$(olddom "$CORE_URL_MIR")" ]]; then
+      download_core "$url" "$archive" 6 20000 30 && downloaded=1
+    else
+      download_core "$url" "$archive" 2 300000 3 && downloaded=1
+    fi
+    (( downloaded )) && break
+    warn "Download or checksum verification failed for $url."
+  done
+  if (( ! downloaded )); then
+    err "No verified download. Core unchanged. Check DNS and mirror access on port ${DL_PORT}."
+    rm -f "$archive"; rmdir "$tmp"; return 1
   fi
-  replace_bin "$source" v10.0.7 || { err "Cannot install the bundled v10.0.7 core."; return 1; }
+  src="$archive"
+  if tar -tzf "$archive" > "$tmp/list" 2>/dev/null; then
+    local member
+    member="$(awk -F/ '$NF ~ /^pengu/ {print; exit}' "$tmp/list")"
+    src="$tmp/binary"
+    if [[ -z "$member" ]] || ! tar -xOzf "$archive" -- "$member" > "$src"; then
+      err "Cannot extract the core. Previous installation unchanged."
+      rm -f "$archive" "$tmp/list" "$src"; rmdir "$tmp"; return 1
+    fi
+  fi
+  local rc=0
+  replace_bin "$src" "$expected" || rc=1
+  rm -f "$archive" "$tmp/list" "$tmp/binary"; rmdir "$tmp"
+  if (( rc )); then err "Core unchanged. Check the downloaded version, CPU architecture, free space and permissions."; return 1; fi
   ok "Core installed: $CORE_VER"
 }
 
-install_shortcuts(){
-  local bin_dir
-  for bin_dir in /usr/local/bin /usr/bin; do
-    [[ -d "$bin_dir" && -w "$bin_dir" ]] || continue
-    printf '%s\n' '#!/usr/bin/env bash' 'cd /root/pengutunnel && exec bash install.sh "$@"' > "$bin_dir/pengu" || continue
-    chmod 755 "$bin_dir/pengu" && ln -sf "$bin_dir/pengu" "$bin_dir/pengutunnel" && return 0
-  done
-  warn "Cannot create shortcuts. Run bash $INSTALL_DIR/install.sh directly."
-}
-
 ensure_core(){
-  if verify_core "$BIN_PATH"; then [[ -x "$BIN_PATH" ]] || chmod 755 "$BIN_PATH"; return; fi
-  if [[ ! -e "$BUNDLE_DIR/pengutunnel" ]]; then fetch_bundle_core; else install_core; fi
-}
-
-# Upgrade managed active/failed services without rewriting their configuration.
-repair_existing(){
-  local id svc state result exec_info rc=0 restarted=0 skipped=0
-  local -a restart_units=()
-  while IFS= read -r id; do
-    [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { warn "Skipped an invalid service label."; continue; }
-    svc="$(svc_of "$id").service"
-    exec_info="$(systemctl show --property=ExecStart --value "$svc" 2>/dev/null)" || { err "Cannot inspect $svc"; rc=1; continue; }
-    [[ "$exec_info" == *"path=${BIN_PATH} ;"* ]] || { warn "Skipped $svc: it uses a different executable."; skipped=$((skipped+1)); continue; }
-    state="$(systemctl show --property=ActiveState --value "$svc" 2>/dev/null)" || { rc=1; continue; }
-    result="$(systemctl show --property=Result --value "$svc" 2>/dev/null)" || { rc=1; continue; }
-    case "$state" in
-      active|activating|reloading|failed) restart_units+=("$svc");;
-      inactive)
-        if [[ -n "$result" && "$result" != success ]]; then restart_units+=("$svc")
-        else warn "Preserved intentionally stopped service: $svc"; skipped=$((skipped+1)); fi;;
-      *) warn "Skipped $svc in state $state"; skipped=$((skipped+1));;
-    esac
-  done < <(list_ids)
-  ensure_core || return 1
-  if any_udp_forward; then ensure_nft; fi
-  for svc in "${restart_units[@]}"; do
-    if systemctl restart "$svc"; then
-      sleep 1
-      if systemctl is-active --quiet "$svc"; then ok "$svc is running"; restarted=$((restarted+1))
-      else err "$svc did not remain active; inspect journalctl -u $svc"; rc=1; fi
-    else err "Could not restart $svc"; rc=1; fi
-  done
-  if (( rc == 0 )); then ok "Core v10.0.7 installed; restarted=$restarted skipped=$skipped"
-  else err "Build installed, but one or more service operations failed; restarted=$restarted skipped=$skipped"; fi
-  return "$rc"
-}
-
-valid_ipv4(){
-  local value="$1" octet
-  local -a octets=()
-  [[ "$value" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
-  IFS=. read -r -a octets <<< "$value"
-  for octet in "${octets[@]}"; do
-    [[ "$octet" == 0 || "$octet" != 0* ]] || return 1
-    (( 10#$octet <= 255 )) || return 1
-  done
-}
-
-diagnose_target(){
-  local host="${1:-}" port="${2:-}" route
-  valid_ipv4 "$host" && [[ "$port" =~ ^[0-9]{1,5}$ ]] || {
-    err "Usage: bash install.sh --diagnose-target IPV4 PORT"
-    return 2
-  }
-  port=$((10#$port))
-  (( port >= 1 && port <= 65535 )) || { err "Port must be between 1 and 65535."; return 2; }
-  local command_name
-  for command_name in ip ss timeout bash; do
-    command -v "$command_name" >/dev/null 2>&1 || { err "Required command is missing: $command_name"; return 1; }
-  done
-  printf '\nTarget %s port %s\n' "$host" "$port"
-  if ! route=$(ip -4 route get "$host" 2>&1); then
-    printf '%s\n' "$route"
-    err "No route to the target. Check the tunnel addresses and route on this server."
-    return 1
-  fi
-  printf '%s\n' "$route"
-  printf '\nLocal TCP listeners on this port\n'
-  ss -H -ltn "sport = :$port" || return 1
-  printf '\nOpening a TCP connection to the exact target\n'
-  if timeout 6 bash -c 'exec 3<>"/dev/tcp/$1/$2"' bash "$host" "$port" 2>/dev/null; then
-    ok "TCP target accepts connections. Application login, protocol and UDP require their own checks."
+  if [[ -n "$LOCAL_CORE" && -f "$LOCAL_CORE" && "$LOCAL_CORE" != "$BIN_PATH" ]]; then
+    local _offline_changed=0
+    if [[ ! -x "$BIN_PATH" ]] || ! cmp -s "$LOCAL_CORE" "$BIN_PATH"; then
+      install_core || return 1
+      _offline_changed=1
+    fi
+    refresh_core_version
+    if [[ -z "$CORE_VER" ]]; then err "Bundled core is not runnable on this host ($(uname -m))."; return 1; fi
+    if (( _offline_changed )); then
+      rm -f /run/pengutunnel/license-refused-* /run/pengutunnel/retry-at-* /run/pengutunnel/no-proof-since-* 2>/dev/null || true
+      local _offline_id
+      for _offline_id in $(list_ids); do systemctl restart "$(svc_of "$_offline_id")" >/dev/null 2>&1 || true; done
+    fi
     return 0
   fi
-  err "Target does not accept TCP connections from this server."
-  printf '%s\n' \
-    'Run this same check on the foreign server.' \
-    'Verify that the destination TUN address is assigned there and the destination service is running.' \
-    'For a TUN target, its TCP listener must accept that address. A listener bound only to 127.0.0.1 cannot accept the TUN address.' \
-    'Check the exact destination port, local routing and firewall rules.'
-  return 1
+  if [[ -e "$BIN_PATH" ]]; then
+    refresh_core_version
+    [[ -n "$CORE_VER" ]] && return 0
+    err "Cannot run $BIN_PATH. Use menu 6 to reinstall the core."
+    return 1
+  fi
+  install_prereqs
+  install_core || { warn "Core unavailable. Fix the issue above and retry with menu 6 (Update core)."; return 1; }
 }
-
 
 gen_psk(){ head -c 32 /dev/urandom | base64; }
 
@@ -519,7 +589,7 @@ cn_side(){
 }
 cn_cat(){
   echo; echo "Transport:"
-  echo "   ${W}1${N}) no-tun    ${D}— port forward: tcpfwd / tls / ws / wss${N}"
+  echo "   ${W}1${N}) no-tun    ${D}— port forward: tcpfwd / tls / ws / wss / pgfast / PGMax${N}"
   echo "   ${W}2${N}) tun       ${D}— L3 tunnel (TCP / UDP / IPX / PG / FakeTCP)${N}"
   echo "   ${W}3${N}) dns       ${D}— DNS mimicry        (UDP/53)${N}"
   echo "   ${W}4${N}) ssh       ${D}— SSH mimicry        (TCP/22)${N}"
@@ -530,8 +600,8 @@ cn_cat(){
   case "$cat" in 2) cat=3;; 3) cat=4;; 4) cat=5;; esac
   if [[ "$cat" == "1" ]]; then GO_L4=1; l4_kind=tcpfwd; return 4; fi
   is_ipx=0; no_mux=0; no_pool=0; transport=tcp
-  if [[ "$cat" == "4" ]]; then transport=dns; no_mux=1; no_pool=1
-  elif [[ "$cat" == "5" ]]; then transport=ssh; no_mux=1; no_pool=1; fi
+  if [[ "$cat" == "4" ]]; then transport=dns; no_mux=1; no_pool=0
+  elif [[ "$cat" == "5" ]]; then transport=ssh; no_mux=1; no_pool=0; fi
 }
 cn_ensure(){
   [[ "$cat" != "1" ]] && { ensure_core || { CN_ABORT=1; return 4; }; }
@@ -566,7 +636,7 @@ cn_tuntype(){
     6) transport=PGprotocol-NUM3 ;;
     7)
       if ! core_at_least v10.0.7; then
-        err "FakeTCP requires core v10.0.7 or newer on both servers. This bundle provides v10.0.7."
+        err "Update both cores to v10.0.7 or newer (menu 6) before using FakeTCP."
         CN_ABORT=1; return 4
       fi
       transport=faketcp
@@ -608,7 +678,7 @@ cn_ipxproto(){
       4) transport=gre;; 5) transport=ah;; 6) transport=esp;;
       7|8)
         if ! core_at_least v10.0.4; then
-          err "IL and XTP require core v10.0.4 or newer on both servers. This bundle provides v10.0.7."
+          err "Update both cores to v10.0.4 or newer (menu 6) before using IL or XTP."
           CN_ABORT=1; return 4
         fi
         if [[ "$WIZ_VAL" == 7 ]]; then transport=il; else transport=xtp; fi
@@ -689,7 +759,7 @@ cn_peer(){
   while :; do
     if [[ "$transport" == faketcp ]]; then
       if [[ "$role" == server ]]; then wask_req 'peer public IPv4'; else wask_req 'Iran public IPv4'; fi
-    elif [[ "$is_ipx" == "1" ]]; then wask_req 'peer public IP (the OTHER server)'
+    elif [[ "$is_ipx" == "1" ]]; then wask_req 'peer public IP (the OTHER server)' 
     else wask_req 'peer public IP (the OTHER server; IPv4 or IPv6)'; fi
     (( WIZ_BACK )) && return 0
     peer="$(unbracket "$WIZ_VAL")"
@@ -813,21 +883,19 @@ cn_portblock(){
   fi
 }
 cn_pool(){
-  if [[ "$transport" == faketcp ]]; then
-    while :; do
-      wask 'pool connections (1-16)' "${pool_conn:-8}"; (( WIZ_BACK )) && return 0
-      if [[ "$WIZ_VAL" =~ ^[0-9]{1,2}$ ]] && (( 10#$WIZ_VAL >= 1 && 10#$WIZ_VAL <= 16 )); then
-        pool_conn=$((10#$WIZ_VAL)); return 0
-      fi
-      err "Choose 1 to 16 connections."
-    done
-  fi
   [[ "$no_pool" == "1" ]] && { pool_conn=1; return 3; }
-  echo "  ${D}pool connections = independent parallel carriers, each on its own CPU core.${N}"
-  echo "  ${D}For dualway this is carriers PER DIRECTION. Set the SAME value on both servers.${N}"
-  echo "  ${D}More carriers = smoother through a per-flow rate policer (decorrelated buckets).${N}"
-  wask 'pool connections' "${pool_conn:-8}"; (( WIZ_BACK )) && return 0; pool_conn="$WIZ_VAL"
-  [[ "$pool_conn" =~ ^[0-9]+$ && "$pool_conn" -ge 1 ]] || pool_conn=8
+  local start=1
+  [[ "$transport" == faketcp ]] && start=8
+  echo "  Initial and minimum connections. The pool grows with load up to 256."
+  echo "  Higher explicit starting counts are preserved. Use the same value on both ends."
+  while :; do
+    wask 'Starting pool connections' "${pool_conn:-$start}"; (( WIZ_BACK )) && return 0
+    if [[ "$WIZ_VAL" =~ ^[0-9]+$ && "$WIZ_VAL" =~ [1-9] ]]; then
+      pool_conn="${WIZ_VAL#"${WIZ_VAL%%[!0]*}"}"
+      return 0
+    fi
+    err "Enter a positive connection count."
+  done
 }
 cn_algo(){
   wask 'encryption (aes-256-gcm | chacha20-poly1305)' "${algo:-aes-256-gcm}"; (( WIZ_BACK )) && return 0; algo="$WIZ_VAL"
@@ -916,6 +984,10 @@ read_forward_list(){
       spec="${parts[i]}"
       spec="${spec#"${spec%%[![:space:]]*}"}"
       spec="${spec%"${spec##*[![:space:]]}"}"
+      if [[ "${transport:-}" == pgfast && ( "$spec" == tcp/* || "$spec" == *"pp="* || "$spec" == *"proxy_protocol="* ) ]]; then
+        err "PGFast accepts UDP ports only. Re-enter this line."
+        continue 2
+      fi
       if [[ "$proto" == UDP ]]; then spec="udp/${spec#udp/}"; fi
       if ! valid_forward_spec "$spec"; then
         err "Invalid $proto port. Use 1-65535, a range, or a mapping such as 443=10006. Re-enter this line."
@@ -1046,6 +1118,253 @@ prepare_dns_port(){
       ok "UDP port 53 is now available."
     fi
   fi
+}
+
+write_no_tun_unit(){
+  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF || { err "Could not write the service file. Check $SERVICE_DIR permissions and disk space."; pause; return 1; }
+[Unit]
+Description=pengutunnel ${id} (${transport}/${role})
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+ExecStartPre=-/bin/sh -c 'truncate -s 0 $(log_of "$id")'
+ExecStart=${BIN_PATH} -config ${conf}
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+LimitNOFILE=1048576
+StandardOutput=append:$(log_of "$id")
+StandardError=append:$(log_of "$id")
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# PGFast is a no-tun carrier. Direction changes the listener, not the user-facing edge.
+pgfast_direction(){
+  echo '  1) Reverse — Kharej connects to Iran'
+  echo '  2) Direct  — Iran connects to Kharej'
+  while :; do
+    wask 'Direction (same on both servers)' "$pg_dir"
+    (( WIZ_BACK )) && return 0
+    case "${WIZ_VAL,,}" in
+      1|reverse) pg_dir=1; ldir=reverse; listener=Iran; return 0 ;;
+      2|direct) pg_dir=2; ldir=direct; listener=Kharej; return 0 ;;
+      *) err 'Choose 1 or 2.' ;;
+    esac
+  done
+}
+pgfast_forward(){
+  [[ "$side" == 1 ]] || return 3
+  local fspecs="" pp_gate=n
+  fwd_block=""
+  echo '  UDP only. Map ports to Kharej, e.g. 51820, 4000=5000 or 6000-6010.'
+  echo '  Default target address is 127.0.0.1. Leave a blank line to finish.'
+  while :; do
+    read_forward_list UDP || { err 'Input ended. No configuration saved.'; CN_ABORT=1; return 4; }
+    (( WIZ_BACK )) && return 0
+    [[ -n "$fspecs" ]] && break
+    err 'Enter at least one UDP port or press b to go back.'
+  done
+  fwd_block="[forward]
+ports = [
+${fspecs}]
+"
+}
+pgfast_peer(){
+  while :; do
+    wask_req 'Peer IPv4 address' || return 4
+    (( WIZ_BACK )) && return 0
+    if ipx_unicast4 "$WIZ_VAL"; then peer="$WIZ_VAL"; return 0; fi
+    err "Enter a unicast IPv4 address."
+  done
+}
+pgfast_ports(){
+  wask_port "First TCP carrier port on $listener" "$port"
+  (( WIZ_BACK )) || port="$WIZ_VAL"
+  return 0
+}
+pgfast_pool(){
+  echo "  The pool grows automatically. Allow TCP ports $port-$((port>65280 ? 65535 : port+255)) on $listener for the full range."
+  while :; do
+    wask 'Starting carriers (1-256, same on both sides)' "$pool_conn"
+    (( WIZ_BACK )) && return 0
+    if [[ "$WIZ_VAL" =~ ^[1-9][0-9]{0,2}$ ]] && (( WIZ_VAL <= 256 && port+WIZ_VAL <= 65536 )); then
+      pool_conn="$WIZ_VAL"; return 0
+    fi
+    err "Choose 1 to 256 starting carriers within the available port range."
+  done
+}
+pgfast_mode(){
+  echo '  UDP protection. Match both ends.'
+  echo '  1) AES      AES-256-GCM (default)'
+  echo '  2) ChaCha   ChaCha20-Poly1305'
+  echo '  3) NONE     Authenticated UDP payloads without encryption'
+  while :; do
+    wask 'Select protection' "$algo"
+    (( WIZ_BACK )) && return 0
+    case "${WIZ_VAL,,}" in
+      1|aes|aes-256-gcm) algo=AES ;;
+      2|chacha|chacha20-poly1305) algo=ChaCha ;;
+      3|none) algo=NONE ;;
+      *) err 'Choose AES, ChaCha or NONE.'; continue ;;
+    esac
+    return 0
+  done
+}
+pgfast_health(){
+  while :; do
+    cn_health
+    (( WIZ_BACK )) && return 0
+    if [[ "$role:$ldir" == server:reverse || "$role:$ldir" == client:direct ]] && (( health>=port && health<port+pool_conn )); then
+      err "The health port overlaps a carrier port."; continue
+    fi
+    return 0
+  done
+}
+pgfast_secret(){
+  local value fallback="${3:-}" hint=""
+  if [[ -n "$fallback" ]]; then
+    if [[ "$fallback" == pengucloud ]]; then hint=" [pengucloud]"; else hint=" [keep previous]"; fi
+  fi
+  while :; do
+    if ! IFS= read -rs -p "$1 (hidden, b=back)${hint}: " value; then CN_ABORT=1; return 4; fi
+    echo
+    case "$value" in b|B|back|BACK) WIZ_BACK=1; return 0;; esac
+    if [[ -z "$value" && -n "$fallback" ]]; then value="$fallback"; fi
+    if [[ -n "${value//[[:space:]]/}" && "${#value}" -ge "$2" && "$value" != *[[:cntrl:]]* ]]; then
+      WIZ_VAL="$value"; return 0
+    fi
+    err "Enter at least $2 characters."
+  done
+}
+pgfast_psk(){
+  pgfast_secret 'Shared secret on both servers' 16 || return 4
+  (( WIZ_BACK )) || psk="$WIZ_VAL"
+  WIZ_VAL=""
+}
+pgfast_license(){
+  [[ "$side" == 2 ]] || return 3
+  pgfast_secret 'License key' 1 "${lic_key:-pengucloud}" || return 4
+  (( WIZ_BACK )) || lic_key="$WIZ_VAL"
+  WIZ_VAL=""
+}
+pgfast_quote(){
+  local v="$1"
+  v="${v//\\/\\\\}"
+  printf '"%s"' "${v//\"/\\\"}"
+}
+pgmax_range(){
+  local range lo hi
+  echo "  Enter one base UDP port on both hosts. Only this port must be reachable."
+  echo "  Auto starts with one port and uses confirmed neighbors up to 64 in total."
+  echo "  Advanced: enter START-END to set a limit, or PORT-PORT for just one."
+  echo "  Only the active subset grows with traffic. A single destination is valid."
+  echo "  Authentication and link checks use the same UDP tunnel."
+  while :; do
+    wask "Base UDP port (advanced: range)" "$pg_range"
+    (( WIZ_BACK )) && return 0
+    range="$WIZ_VAL"
+    if [[ "$range" =~ ^([0-9]{1,5})(-([0-9]{1,5}))?$ ]]; then
+      lo=$((10#${BASH_REMATCH[1]}))
+      if [[ "$range" == *-* ]]; then hi=$((10#${BASH_REMATCH[3]})); else hi=$((lo+63)); ((hi<=65535))||hi=65535; fi
+      if (( lo >= 1024 && hi <= 65535 && hi >= lo && hi-lo < 64 )); then
+        port=$lo; width=$((hi-lo+1)); pg_range="$range"
+        echo "  PGMax base UDP $port, permitted range $port-$hi. No extra TCP control port."
+        return 0
+      fi
+    fi
+    err "Choose 1 to 64 consecutive ports in 1024–65535."
+  done
+}
+pgmax_health(){ cn_health || return 4; }
+pgmax_forward(){
+  fwd_block=""
+  [[ "$side" == 1 ]] || return 3
+  echo "  Forward TCP, UDP or both. Leave TCP empty for UDP only."
+  echo "  WireGuard uses a normal UDP mapping such as 51820 or 443=51820."
+  echo "  Do not use a transport port as a UDP input."
+  read_forward_ports L4 y || { err "Input ended. No configuration saved."; CN_ABORT=1; return 4; }
+}
+configure_pgmax(){
+  local pgmax_auto=false
+  local side="$1" role=server transport=pgmax peer="" health="" id=""
+  local pg_dir=2 ldir=direct listener=Kharej fwd_block="" pg_range=45968 width=64 port=45968 psk="" lic_key="" conf tmpconf CN_ABORT=0
+  [[ "$side" == 2 ]] && role=client
+  if [[ ! -x "$BIN_PATH" ]] || [[ "$(timeout 5 "$BIN_PATH" -pgmax-capable 2>/dev/null)" != pgmax-tcp-udp ]]; then
+    err "Install the PGMax core on both servers before creating this tunnel."
+    pause; return 1
+  fi
+  if [[ "$(timeout 5 "$BIN_PATH" -pgmax-tuning 2>/dev/null || true)" == pgmax-tuning-v1 ]]; then
+    pgmax_auto=true
+  fi
+  echo "PGMax | No-TUN | TCP + UDP forwarding"
+  echo "  Direction selects the initiator. Data travels both ways."
+  wiz_run pgfast_direction pgfast_peer pgmax_range pgmax_health pgfast_psk pgfast_license pgmax_forward || return 2
+  [[ "$CN_ABORT" == 0 && -n "$psk" ]] || return 1
+  [[ "$side" != 1 || -n "$fwd_block" ]] || return 1
+  [[ "$side" != 2 || -n "$lic_key" ]] || return 1
+  mkdir -p "$INSTALL_DIR" || return 1
+  conf="$INSTALL_DIR/$id.toml"
+  tmpconf="$(mktemp "$INSTALL_DIR/.config.XXXXXX")" || return 1
+  {
+    printf '[transport]\ntype = "pgmax"\nmode = "%s"\nremote = "%s"\nport = %s\n' "$role" "$peer" "$port"
+    printf 'l4_direction = "%s"\n' "$ldir"
+    printf '\n[pgmax]\nudp_ports = %s\n' "$width"
+    if [[ "$side" == 1 ]]; then printf '\n%s\n' "$fwd_block"; fi
+    printf '\n[tun]\nhealth_port = %s\n' "$health"
+    printf '\n[security]\nenable_encryption = true\nalgorithm = "aes-256-gcm"\npsk = %s\n' "$(pgfast_quote "$psk")"
+    if [[ "$side" == 2 ]]; then printf '\n[license]\nkey = %s\n' "$(pgfast_quote "$lic_key")"; fi
+    if [[ "$pgmax_auto" == true ]]; then
+      printf '\n[tuning]\nauto_tuning = true\nprofile = "pgmax"\n'
+    else
+      printf '\n[tuning]\nauto_tuning = false\nprofile = "fast"\n'
+    fi
+  } > "$tmpconf" || { rm -f "$tmpconf"; return 1; }
+  save_config "$tmpconf" "$conf" || { rm -f "$tmpconf"; return 1; }
+  write_no_tun_unit || return 1
+  start_configured_service "$id" "$role/PGMax, $ldir" || return 1
+  echo "  PGMax uses UDP $port-$((port+width-1)). Only UDP $port is required on both servers."
+  if [[ "$pgmax_auto" == true ]]; then
+    echo "  PGMax tuning on: memory budget, conntrack capacity and peer UDP timeouts."
+  else
+    echo "  Update the core to enable dedicated PGMax tuning."
+  fi
+  pause
+}
+
+configure_pgfast(){
+  local side="$1" role=server transport=pgfast peer="" health="" id="" algo=AES
+  local pg_dir=1 ldir=reverse listener=Iran fwd_block="" pool_conn=1 port=45968 psk="" lic_key="" conf tmpconf CN_ABORT=0
+  [[ "$side" == 2 ]] && role=client
+  if [[ ! -x "$BIN_PATH" ]] || [[ "$(timeout 5 "$BIN_PATH" -pgfast-capable 2>/dev/null)" != pgfast-udp ]]; then
+    err "Install a PGFast UDP core on both servers before creating this tunnel."
+    pause; return 1
+  fi
+  echo 'PGFast | No-TUN | UDP forwarding | IPv4 carriers'
+  wiz_run pgfast_direction pgfast_peer pgfast_ports pgfast_pool pgfast_mode pgfast_health pgfast_psk pgfast_license pgfast_forward || return 2
+  [[ "$CN_ABORT" == 0 && -n "$psk" ]] || return 1
+  [[ "$side" != 1 || -n "$fwd_block" ]] || return 1
+  mkdir -p "$INSTALL_DIR" || return 1
+  conf="$INSTALL_DIR/$id.toml"
+  tmpconf="$(mktemp "$INSTALL_DIR/.config.XXXXXX")" || return 1
+  {
+    printf '[transport]\ntype = "pgfast"\nmode = "%s"\nremote = "%s"\nport = %s\npool_connection = %s\n' "$role" "$peer" "$port" "$pool_conn"
+    printf 'l4_direction = "%s"\n' "$ldir"
+    printf '\n[pgfast]\nprotection = "%s"\nhold_ms = 0\n' "$algo"
+    if [[ "$side" == 1 ]]; then printf '\n%s\n' "$fwd_block"; fi
+    printf '\n[tun]\nhealth_port = %s\n' "$health"
+    printf '\n[security]\nenable_encryption = true\nalgorithm = "aes-256-gcm"\npsk = %s\n' "$(pgfast_quote "$psk")"
+    if [[ "$side" == 2 ]]; then printf '\n[license]\nkey = %s\n' "$(pgfast_quote "$lic_key")"; fi
+    printf '\n[tuning]\nauto_tuning = false\nprofile = "gaming"\n'
+  } > "$tmpconf" || { rm -f "$tmpconf"; return 1; }
+  save_config "$tmpconf" "$conf" || { rm -f "$tmpconf"; return 1; }
+  write_no_tun_unit || return 1
+  start_configured_service "$id" "$role/pgfast, $ldir" || return 1
+  echo "  $listener starts with $pool_conn carriers from TCP port $port. Forwarded UDP ports are on Iran."
+  pause
 }
 
 configure_new(){
@@ -1201,7 +1520,21 @@ configure_l4(){
       echo "   ${W}4${N}) wss    ${D}— carriers as a WebSocket inside TLS (HTTPS, CDN-friendly)${N}"
       echo "   ${W}5${N}) xhttp  ${D}— carriers as one long HTTP POST over plain HTTP (no WebSocket)${N}"
       echo "   ${W}6${N}) xhttps ${D}— the same POST inside TLS (looks like a plain HTTPS upload, CDN-friendly)${N}"
+      echo "   ${W}7${N}) pgfast ${D}— UDP only (Direct / Reverse, IPv4 carrier)${N}"
+      echo "   ${W}8${N}) PGMax  ${D}— TCP + UDP (Direct / Reverse, adaptive UDP range)${N}"
       wask 'select' "${_r_kind:-1}"; (( WIZ_BACK )) && { warn "this is the first step"; continue; }; _r_kind="$WIZ_VAL"
+      if [[ "$_r_kind" == 8 ]]; then
+        local max_rc=0
+        configure_pgmax "$side" || max_rc=$?
+        if (( max_rc == 2 )); then continue; fi
+        return "$max_rc"
+      fi
+      if [[ "$_r_kind" == 7 ]]; then
+        local pg_rc=0
+        configure_pgfast "$side" || pg_rc=$?
+        if (( pg_rc == 2 )); then continue; fi
+        return "$pg_rc"
+      fi
       case "$_r_kind" in 2) transport=tls;; 3) transport=ws;; 4) transport=wss;; 5) transport=xhttp;; 6) transport=xhttps;; *) transport=tcpfwd;; esac
       if [[ "$transport" != "tcpfwd" ]] && ! core_at_least v4.2.3; then
         err "type ${transport} needs core v4.2.3 or newer (this server runs ${CORE_VER:-unknown}) - update the core first"
@@ -1420,7 +1753,8 @@ configure_l4(){
       cn_health; (( WIZ_BACK )) && { step=algo; continue; }
       step=psk ;;
     psk)
-      cn_psk; (( WIZ_BACK )) && { step=health; continue; }
+      wask 'pre-shared key (blank = auto)' ""; (( WIZ_BACK )) && { step=health; continue; }; psk="$WIZ_VAL"
+      [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "Generated a pre-shared key. Copy it to the other server and keep it private."; echo "   ${W}${psk}${N}"; }
       step=fwdlic ;;
     fwdlic)
       if [[ "$role" == "server" ]]; then
@@ -1508,25 +1842,7 @@ key = \"${lic_key}\"
   } > "$tmpconf" || { rm -f "$tmpconf"; err "Cannot write configuration. Check disk space and permissions."; pause; return 1; }
   save_config "$tmpconf" "$conf" || { rm -f "$tmpconf"; pause; return 1; }
 
-  cat > "${SERVICE_DIR}/$(svc_of "$id").service" <<EOF || { err "Could not write the service file. Check $SERVICE_DIR permissions and disk space."; pause; return 1; }
-[Unit]
-Description=pengutunnel ${id} (${transport}/${role})
-After=network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=0
-[Service]
-Type=simple
-ExecStartPre=-/bin/sh -c 'truncate -s 0 $(log_of "$id")'
-ExecStart=${BIN_PATH} -config ${conf}
-Restart=on-failure
-RestartSec=2
-TimeoutStopSec=10
-LimitNOFILE=1048576
-StandardOutput=append:$(log_of "$id")
-StandardError=append:$(log_of "$id")
-[Install]
-WantedBy=multi-user.target
-EOF
+  write_no_tun_unit || return 1
   start_configured_service "$id" "${role}/${transport}, ${ldir}"
   echo "  ${D}config: ${conf}   log: $(log_of "$id")${N}"
   if [[ "$ldir" == "direct" ]]; then
@@ -1595,6 +1911,19 @@ stop_reason(){
 print_tun_mtu(){
   local js="$1" val mode wg path label
   val="$(sed -n 's/.*"tun_mtu":[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<<"$js")"
+  if [[ "$js" == *'"transport":"pgmax"'* ]]; then
+    local active total flows
+    active="$(sed -n 's/.*"udp_ports_active":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$js")"
+    total="$(sed -n 's/.*"udp_ports_max":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$js")"
+    flows="$(sed -n 's/.*"udp_flows":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$js")"
+    echo "      PGMax UDP    ${active:-0}/${total:-?} active ports, ${flows:-0} flows"
+    return 0
+  fi
+  if [[ -z "$val" && "$js" == *'"transport":"pgfast"'* ]]; then
+    mode="$(sed -n 's/.*"protection":"\([A-Za-z]*\)".*/\1/p' <<<"$js")"
+    printf '      %-12s %s\n' "Protection" "$mode"
+    return 0
+  fi
   [[ -n "$val" ]] || return 0
   mode="$(sed -n 's/.*"mtu_status":[[:space:]]*"\([a-z]*\)".*/\1/p' <<<"$js")"
   wg="$(sed -n 's/.*"wireguard_ipv4_mtu":[[:space:]]*\([0-9][0-9]*\).*/\1/p' <<<"$js")"
@@ -1716,15 +2045,82 @@ status_all(){
   pause
 }
 
-bundle_update(){
+update_core(){
   banner
-  echo "This bundle pins core v10.0.7 and menu v$SCRIPT_VERSION."
-  echo "Run the latest run.sh from theneet0/PenguTunnel on both peers or install a new release ZIP."
+  echo "Offline cracked build: remote core updates are disabled. The installed core is already patched."
+  pause
+  return 0
+  banner
+  local latest dev pick mir="https://${DOMAIN_MIRROR}:${DL_PORT}" fgn="https://${DOMAIN}:${DL_PORT}"
+  latest="$(curl -fs --connect-timeout 3 --max-time 6 "$mir/version" 2>/dev/null || curl -fs --connect-timeout 3 --max-time 6 "$fgn/version" 2>/dev/null)"
+  latest="$(tr -d '\r\n ' <<<"$latest")"
+  [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || latest="$CORE_LATEST"
+  if ! [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then err "Could not check the latest core version. Check DNS and HTTPS access to both mirrors."; pause; return; fi
+  CORE_LATEST="$latest"
+  dev="$(curl -fs --connect-timeout 3 --max-time 6 "$mir/version-dev" 2>/dev/null || curl -fs --connect-timeout 3 --max-time 6 "$fgn/version-dev" 2>/dev/null)"
+  dev="$(tr -d '\r\n ' <<<"$dev")"
+  [[ "$dev" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$dev" != "$latest" && "$(printf '%s\n%s\n' "$latest" "$dev" | sort -V | tail -1)" == "$dev" ]] || dev=""
+  refresh_core_version
+  echo "Installed core: ${W}${CORE_VER:-none}${N}"; hr
+  echo "   ${W}1${N}) ${latest} ${G}(stable)${N}"
+  [[ -n "$dev" ]] && echo "   ${W}2${N}) ${dev} ${Y}(dev)${N} ${D}— newest; auto core update keeps it until a newer stable${N}"
+  echo "   ${W}0${N}) back"
+  echo "${D}Put BOTH servers of a tunnel on the same core.${N}"
+  pick="$(ask 'select' '1')"
+  case "$pick" in
+    1) ;;
+    2) [[ -n "$dev" ]] || return; latest="$dev" ;;
+    *) return ;;
+  esac
+  if [[ "$CORE_VER" == "$latest" ]] && [[ "$(ask_yn 'already installed — install it again? (y/n)' 'n')" != "y" ]]; then pause; return; fi
+  local f="pengutunnel-${latest#v}${CORE_SUF}"
+  local CORE_URL="${fgn}/${f}" CORE_URL_MIR="${mir}/${f}"
+  [[ -x "$BIN_PATH" ]] || install_prereqs
+  if install_core "$latest"; then
+    local failed=0
+    any_udp_forward && ensure_nft
+    for id in $(list_ids); do
+      if ! systemctl restart "$(svc_of "$id")" || ! systemctl is-active --quiet "$(svc_of "$id")"; then
+        err "Core updated, but $id failed to restart. Check its logs in menu 2."
+        failed=1
+      fi
+    done
+    (( failed )) || ok "Core updated. Check tunnel connections in menu 3."
+  fi
   pause
 }
-update_core(){ bundle_update; }
-update_script(){ bundle_update; }
-
+# Validate both plain installers and the base64/gzip wrapper made by build.py.
+valid_installer(){
+  local payload decoded
+  [[ -s "$1" ]] && bash -n "$1" 2>/dev/null || return 1
+  if grep -q '^SCRIPT_VERSION=' "$1"; then
+    decoded="$(cat "$1")" || return 1
+  else
+    payload="$(awk -F"'" 'NR==2 {print $2}' "$1")"
+    [[ -n "$payload" ]] || return 1
+    decoded="$(printf '%s' "$payload" | base64 -d | gunzip 2>/dev/null)" || return 1
+  fi
+  grep -Eq '^SCRIPT_VERSION="[0-9]+\.[0-9]+\.[0-9]+"$' <<<"$decoded" &&
+    grep -qx 'need_root' <<<"$decoded" && grep -qx 'menu' <<<"$decoded" &&
+    bash -n <<<"$decoded" 2>/dev/null
+}
+update_script(){
+  banner
+  echo "Offline cracked build: remote script updates are disabled."
+  pause
+  return 0
+  local tmp
+  banner
+  if mkdir -p "$INSTALL_DIR" && tmp="$(mktemp "$INSTALL_DIR/.install.XXXXXX")" &&
+     fetch2 "$SELF_URL" "$SELF_URL_MIR" "$tmp" && valid_installer "$tmp" &&
+     chmod 755 "$tmp" && mv -fT "$tmp" "$INSTALL_DIR/install.sh"; then
+    ok "updated → run: bash $INSTALL_DIR/install.sh"
+  else
+    [[ -z "$tmp" ]] || rm -f -- "$tmp"
+    err "Script update failed. Previous installer unchanged. Check mirror access and write permissions for $INSTALL_DIR."
+  fi
+  pause
+}
 AU_UNIT="pengu-core-autoupdate"
 AU_SCRIPT="${INSTALL_DIR}/autoupdate.sh"
 AU_LOG="${INSTALL_DIR}/autoupdate.log"
@@ -1732,6 +2128,146 @@ KP_UNIT="pengu-tunnel-keeper"
 KP_SCRIPT="${INSTALL_DIR}/keeper.sh"
 KP_LOG="${INSTALL_DIR}/keeper.log"
 au_enabled(){ systemctl is-enabled "${AU_UNIT}.timer" >/dev/null 2>&1; }
+au_write_script(){
+  mkdir -p "$INSTALL_DIR"
+  cat > "$AU_SCRIPT" <<'AUS'
+BIN=/root/pengutunnel/pengutunnel
+LOG=/root/pengutunnel/autoupdate.log
+BASES="${PENGU_AU_BASES:-__BASES__}"
+log(){ echo "$(date '+%F %T') $*" >> "$LOG"; tail -n 200 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"; }
+systemctl is-enabled --quiet pengu-core-autoupdate.timer || exit 0
+systemctl is-active --quiet pengu-core-autoupdate.timer || exit 0
+# Cores with coordinated updates perform their own signature checks,
+# peer readiness exchange, lock and atomic switch. Never fall back on failure.
+if [[ -x "$BIN" ]] && [[ "$("$BIN" -sync-capable 2>/dev/null)" == "sync-v1" ]]; then
+  result="$("$BIN" -sync-update 2>&1)"; rc=$?
+  [[ -z "$result" ]] || log "$result"
+  exit "$rc"
+fi
+exec 9>/run/pengu-core-autoupdate.lock; flock -n 9 || exit 0
+rm -f /root/pengutunnel/autoupdate.failed
+[ -x "$BIN" ] || exit 0
+case "$(uname -m)" in x86_64|amd64) SUF="" ;; aarch64|arm64) SUF="-arm64" ;; *) exit 0 ;; esac
+get(){ for b in $BASES; do curl -fs --connect-timeout 5 --max-time "$2" "$b/$1" && return 0; done; return 1; }
+latest="$(get version 15 | tr -d '\r\n ')"
+case "$latest" in v[0-9]*.[0-9]*.[0-9]*) ;; *) log "could not read the published version"; exit 0;; esac
+cur="$("$BIN" -version 2>/dev/null | awk '{print $2}')"
+[ "$cur" = "$latest" ] && exit 0
+newest="$(printf '%s\n%s\n' "$cur" "$latest" | sort -V | tail -1)"
+[ "$newest" = "$latest" ] || exit 0
+ver="${latest#v}"
+want="$(get "pengutunnel-${ver}${SUF}.sha256" 15 | tr -dc '0-9a-f' | cut -c1-64)"
+[ ${#want} -eq 64 ] || { log "no checksum published for ${latest} yet — skipped"; exit 0; }
+tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
+for b in $BASES; do
+  curl -fs --connect-timeout 5 --max-time 300 "$b/pengutunnel-${ver}${SUF}" -o "$tmp" && [ "$(sha256sum "$tmp" | cut -c1-64)" = "$want" ] && break
+  : > "$tmp"
+done
+[ "$(sha256sum "$tmp" | cut -c1-64)" = "$want" ] || { log "download of ${latest} failed or checksum mismatch — skipped"; exit 0; }
+chmod +x "$tmp"
+[ "$("$tmp" -version 2>/dev/null | awk '{print $2}')" = "$latest" ] || { log "downloaded core does not report ${latest} — skipped"; exit 0; }
+cp -f "$BIN" "${BIN}.prev" || { log "Backup failed. Core unchanged. Check disk space and permissions."; exit 1; }
+cp -f "$tmp" "${BIN}.new" && chmod +x "${BIN}.new" && mv -f "${BIN}.new" "$BIN" || { log "Core replacement failed. Check free disk space and permissions."; exit 1; }
+license_stop(){
+  local lf last
+  lf="$(systemctl cat "$1" 2>/dev/null | sed -n 's/^StandardOutput=[a-z]*://p' | tail -1)"
+  if [ -f "$lf" ]; then last="$(tail -n 500 "$lf" | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"
+  else last="$(journalctl -u "$1" -n 500 --no-pager -o cat 2>/dev/null | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"; fi
+  case "$last" in *"times in a row"*|*"the proof is for"*) return 0;; esac
+  return 1
+}
+done_units=""; failed_units=""; skipped_units=""
+for u in $(systemctl list-unit-files --type=service --no-legend 'pengutunnel-*.service' 2>/dev/null | awk '$2=="enabled"{print $1}'); do
+  systemctl is-active --quiet "$u" || ! license_stop "$u" || { skipped_units+=" ${u%.service}"; continue; }
+  systemctl reset-failed "$u" 2>/dev/null
+  n="${u%.service}"; if systemctl restart "$u" && systemctl is-active --quiet "$u"; then done_units+=" ${n#pengutunnel-}"; else failed_units+=" ${n#pengutunnel-}"; fi
+done
+log "Core updated ${cur} -> ${latest}. Restarted:${done_units:- none}."
+[[ -z "$skipped_units" ]] || log "Skipped due to license status:$skipped_units"
+[[ -z "$failed_units" ]] || { log "Restart failed:$failed_units. Check service logs in menu 2."; exit 1; }
+AUS
+  local bases="https://${DOMAIN}:${DL_PORT} https://${DOMAIN_MIRROR}:${DL_PORT} https://${DOMAIN_OLD}:${DL_PORT} https://${DOMAIN_MIRROR_OLD}:${DL_PORT}"
+  if [[ "$SYS_LOC" == "IR" || "$SYS_LOC" == "Iran" ]]; then
+    bases="https://${DOMAIN_MIRROR}:${DL_PORT} https://${DOMAIN}:${DL_PORT} https://${DOMAIN_MIRROR_OLD}:${DL_PORT} https://${DOMAIN_OLD}:${DL_PORT}"
+  fi
+  sed -i "s#__BASES__#${bases}#" "$AU_SCRIPT"
+  chmod 755 "$AU_SCRIPT"
+}
+kp_install(){
+  mkdir -p "$INSTALL_DIR"
+  cat > "$KP_SCRIPT" <<'KPS'
+LOG=/root/pengutunnel/keeper.log
+log(){ echo "$(date '+%F %T') $*" >> "$LOG"; tail -n 200 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"; }
+exec 9>/run/pengu-tunnel-keeper.lock; flock -n 9 || exit 0
+flock -n /run/pengu-core-autoupdate.lock true 2>/dev/null || exit 0
+license_stop(){
+  local lf last
+  lf="$(systemctl cat "$1" 2>/dev/null | sed -n 's/^StandardOutput=[a-z]*://p' | tail -1)"
+  if [ -f "$lf" ]; then last="$(tail -n 500 "$lf" | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"
+  else last="$(journalctl -u "$1" -n 500 --no-pager -o cat 2>/dev/null | awk '/──────/{s=""} /⛔/{s=$0} END{print s}')"; fi
+  case "$last" in *"times in a row"*|*"the proof is for"*) return 0;; esac
+  return 1
+}
+for u in $(systemctl list-unit-files --type=service --no-legend 'pengutunnel-*.service' 2>/dev/null | awk '$2=="enabled"{print $1}'); do
+  case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in active|activating|reloading|deactivating) continue;; esac
+  license_stop "$u" && continue
+  systemctl reset-failed "$u" 2>/dev/null
+  n="${u%.service}"; n="${n#pengutunnel-}"
+  if systemctl start "$u" 2>/dev/null && systemctl is-active --quiet "$u"; then log "${n} is running again. Check the connection in menu 3."
+  else log "${n} is not running and could not be started"; fi
+done
+KPS
+  chmod 755 "$KP_SCRIPT"
+  if [[ ! -f "${SERVICE_DIR}/${KP_UNIT}.service" || ! -f "${SERVICE_DIR}/${KP_UNIT}.timer" ]]; then
+    cat > "${SERVICE_DIR}/${KP_UNIT}.service" <<EOF
+[Unit]
+Description=pengutunnel tunnel keeper (starts a stopped tunnel again)
+[Service]
+Type=oneshot
+ExecStart=/bin/bash ${KP_SCRIPT}
+EOF
+    cat > "${SERVICE_DIR}/${KP_UNIT}.timer" <<EOF
+[Unit]
+Description=pengutunnel tunnel keeper (every minute)
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+  fi
+  systemctl is-enabled "${KP_UNIT}.timer" >/dev/null 2>&1 || systemctl enable --now "${KP_UNIT}.timer" >/dev/null 2>&1
+}
+au_enable(){
+  au_disable >/dev/null 2>&1 || true
+  err "Auto core update is disabled in the offline cracked build."
+  return 1
+  au_write_script
+  cat > "${SERVICE_DIR}/${AU_UNIT}.service" <<EOF
+[Unit]
+Description=pengutunnel auto core update
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+TimeoutStartSec=10min
+ExecStart=/bin/bash ${AU_SCRIPT}
+EOF
+  cat > "${SERVICE_DIR}/${AU_UNIT}.timer" <<EOF
+[Unit]
+Description=pengutunnel auto core update (coordinated)
+[Timer]
+OnBootSec=45s
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+RandomizedDelaySec=0
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload && systemctl enable "${AU_UNIT}.timer" >/dev/null 2>&1 && systemctl restart "${AU_UNIT}.timer" && kp_install
+}
 au_disable(){
   rm -f /run/systemd/system/pengu-core-autoupdate.{service,timer}.d/60-pengu-sync.conf
   systemctl disable --now "${AU_UNIT}.timer" "${KP_UNIT}.timer" >/dev/null 2>&1
@@ -1747,8 +2283,29 @@ au_status(){
   elif au_running; then echo "${Y}Running until reboot${N}"
   else echo "${R}OFF${N}"; fi
 }
-auto_update_menu(){ bundle_update; }
-
+auto_update_menu(){
+  banner
+  if au_enabled || au_running; then
+    echo "Auto core update: $(au_status)"
+    if ! au_running; then warn "Update timer is stopped. Check systemctl status ${AU_UNIT}.timer."
+    else echo "Scheduled checks are active. Coordinated updates need support on both servers."; fi
+    [[ -s "$AU_LOG" ]] && { echo; echo "${D}core updates (${AU_LOG}):${N}"; tail -n 5 "$AU_LOG"; }
+    [[ -s "$KP_LOG" ]] && { echo; echo "${D}tunnels started again (${KP_LOG}):${N}"; tail -n 5 "$KP_LOG"; }
+    echo
+    if [[ "$(ask_yn 'turn auto core update OFF? (y/n)' 'n')" == "y" ]]; then if au_disable && ! au_enabled && ! systemctl is-active --quiet "${AU_UNIT}.timer"; then ok "auto core update OFF"; else err "Could not confirm automatic updates are off. Check systemctl status ${AU_UNIT}.timer."; fi; fi
+  else
+    echo "Auto core update is ${R}OFF${N}."
+    echo "When ON, timers check for updates and try to start stopped tunnels."
+    echo "Enable it on ${W}both${N} servers for coordinated updates."
+    echo
+    if [[ "$(ask_yn 'turn auto core update ON? (y/n)' 'n')" == "y" ]]; then
+      refresh_core_version
+      if [[ -n "$CORE_VER" ]]; then au_enable && au_enabled && au_running && ok "auto core update ON (logs: ${AU_LOG}, ${KP_LOG})" || err "Could not enable automatic updates. Check systemctl status $AU_UNIT.timer."
+      else err "A working core is required. Install or repair it in menu 6."; fi
+    fi
+  fi
+  pause
+}
 remove_unit(){
   local id="$1" svc
   svc="$(svc_of "$id")"
@@ -1778,6 +2335,11 @@ remove_core(){
 
 _ipl_enable(){
   local id="$1" conf="$2" mode peerip port
+  if [[ "$(_tr_type "$conf")" == pgfast ]]; then
+    warn 'PGFast is UDP only. Use tcpfwd for TCP PROXY protocol and x-ui IP limit.'
+    pause
+    return 0
+  fi
   if systemctl is-active x-ui >/dev/null 2>&1; then mode="watcher"; ok "x-ui detected on THIS server → role WATCHER (reads fail2ban, pushes bans)";
   else mode="enforcer"; ok "x-ui is not running here → role ENFORCER (applies iptables bans at the ingress)"; fi
   if [[ "$(ask_yn "  use role '${mode}' for this server? (y/n)" 'y')" != "y" ]]; then
@@ -2092,9 +2654,9 @@ menu(){
       "  ${R}2. Tunnel management${N}"
       "  ${B}3. Check tunnel status${N}"
       "  ${B}4. x-ui IP-limit ban sync${N}"
-      "  ${B}5. Auto core update (pinned)${N} [$auto]"
-      "  ${G}6. Core upgrade instructions${N}"
-      "  ${G}7. Script upgrade instructions${N}"
+      "  ${B}5. Auto core update${N} [$auto]"
+      "  ${G}6. Update core${N}"
+      "  ${G}7. Update script${N}"
       "  ${G}8. Remove core${N}"
       "  ${B}9. Best apt mirror${N}"
       "  ${B}10. Best DNS${N}"
@@ -2149,50 +2711,19 @@ menu(){
   done
 }
 
-if [[ "${1:-}" == --check ]]; then
-  (( $# == 1 )) || { err "Usage: bash install.sh --check"; exit 2; }
-  chk_src="$BUNDLE_DIR/pengutunnel"
-  [[ -f "$chk_src" ]] || chk_src="$BIN_PATH"
-  [[ -f "$chk_src" && "$(sha256sum "$chk_src" 2>/dev/null | awk '{print $1}')" == "$OFFLINE_SHA256" ]] || {
-    err "Bundled binary checksum mismatch; nothing changed."; exit 1;
-  }
-  bash -n "${BASH_SOURCE[0]}" || exit 1
-  ok "Package verification passed: core v10.0.7 / installer v10.0.7"
-  exit 0
-fi
-
-if [[ "${1:-}" == --diagnose-target ]]; then
-  (( $# == 3 )) || { err "Usage: bash install.sh --diagnose-target IPV4 PORT"; exit 2; }
-  diagnose_target "$2" "$3"
-  exit $?
-fi
-
+_offline_disable_updates(){
+  systemctl disable --now pengu-core-autoupdate.timer >/dev/null 2>&1 || true
+  rm -f "${SERVICE_DIR}/pengu-core-autoupdate.timer" "${SERVICE_DIR}/pengu-core-autoupdate.service" "${INSTALL_DIR}/autoupdate.sh" "${INSTALL_DIR}/autoupdate.failed"
+  rm -f /run/pengutunnel/license-refused-* /run/pengutunnel/retry-at-* /run/pengutunnel/no-proof-since-* 2>/dev/null || true
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+_offline_disable_updates
 need_root
-if (( $# > 1 )) || { (( $# == 1 )) && [[ "$1" != --repair-existing ]]; }; then
-  err "Usage: bash install.sh [--repair-existing]"; exit 2
-fi
-if [[ -f "$BUNDLE_DIR/pengutunnel" ]] && ! verify_core "$BUNDLE_DIR/pengutunnel" && ! verify_core "$BIN_PATH"; then
-  err "Bundled binary checksum mismatch. Existing installation unchanged."
-  exit 1
-fi
-if au_enabled || au_running || systemctl is-active --quiet "${AU_UNIT}.service"; then
-  warn "Disabling the previous core updater to keep this release pinned."
-  systemctl disable --now "${AU_UNIT}.timer" >/dev/null 2>&1 || exit 1
-  systemctl stop "${AU_UNIT}.service" >/dev/null 2>&1 || exit 1
-fi
-mkdir -p "$INSTALL_DIR" || exit 1
-if [[ ! -x "$BIN_PATH" || ! "$BUNDLE_DIR/pengutunnel" -ef "$BIN_PATH" ]]; then
-  install_prereqs || exit 1
-fi
-if [[ "${1:-}" == --repair-existing ]]; then
-  repair_existing || exit 1
-else
-  ensure_core || exit 1
-fi
-if [[ ! "${BASH_SOURCE[0]}" -ef "$INSTALL_DIR/install.sh" ]]; then
-  install -m 755 "${BASH_SOURCE[0]}" "$INSTALL_DIR/install.sh" || exit 1
-fi
-install_shortcuts
-if [[ "${1:-}" == --repair-existing ]]; then exit 0; fi
 load_sysinfo
+if [[ -n "$LOCAL_CORE" && -f "$LOCAL_CORE" ]]; then
+  ensure_core || { [[ -t 0 ]] && pause; }
+elif [[ ! -x "$BIN_PATH" ]] && ! ensure_core && [[ -t 0 ]]; then
+  # Let the user read the download error before the menu clears the screen.
+  pause
+fi
 menu
