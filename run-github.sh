@@ -26,7 +26,7 @@ BIN_PATH="${INSTALL_DIR}/pengutunnel"
 SCRIPT_PATH="${INSTALL_DIR}/install.sh"
 OFFLINE_SHA256="edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27"
 
-SCRIPT_SHA256="297885954467d302b31fe556ef5a65a4a54947a5eb40a91f889ef5ac6ac65607"
+SCRIPT_SHA256="3076a37b5bcc16ab12aac3b36021abf0dfe209803b33fc1b015dfdb5e96e47cf"
 
 mkdir -p "$INSTALL_DIR"
 cd "$INSTALL_DIR"
@@ -203,7 +203,7 @@ SCRIPT_URLS=()
 case "$PENGU_MIRROR" in
   cdn|jsdelivr)
     SCRIPT_URLS=(
-      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/install.sh"
+      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7-r1/install.sh"
       "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
       "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
       "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
@@ -212,7 +212,7 @@ case "$PENGU_MIRROR" in
   iran|ghproxy)
     SCRIPT_URLS=(
       "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
-      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/install.sh"
+      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7-r1/install.sh"
       "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
       "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
     )
@@ -220,8 +220,8 @@ case "$PENGU_MIRROR" in
   *)
     SCRIPT_URLS=(
       "https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
-      "https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7/install.sh"
-      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7/install.sh"
+      "https://github.com/theneet0/PenguTunnel/releases/download/v10.0.7-r1/install.sh"
+      "https://cdn.jsdelivr.net/gh/theneet0/PenguTunnel@v10.0.7-r1/install.sh"
       "https://gh-proxy.com/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
       "https://ghproxy.net/https://raw.githubusercontent.com/theneet0/PenguTunnel/main/install.sh"
     )

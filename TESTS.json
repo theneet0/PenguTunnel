@@ -2,28 +2,17 @@
   "passed": true,
   "core_version": "10.0.7",
   "installer_version": "10.0.7",
-  "architecture": "linux-amd64",
+  "revision": "r1",
   "core_sha256": "edd265f3508ca691765b171d748416cc032797b217fc4babdcb18d53de32bf27",
-  "installer_sha256": "297885954467d302b31fe556ef5a65a4a54947a5eb40a91f889ef5ac6ac65607",
-  "environment": "Isolated QEMU guest, Alpine Linux 6.12.115-0-virt, loopback only. systemctl calls and runner downloads simulated.",
+  "installer_sha256": "3076a37b5bcc16ab12aac3b36021abf0dfe209803b33fc1b015dfdb5e96e47cf",
   "checks": [
     "Bash syntax for installer and six runners",
-    "Core reports pengutunnel v10.0.7",
-    "Compressed core matches original bytes",
-    "Installer --check and pengu --check",
-    "--repair-existing retained a sample configuration and backed up a different binary",
-    "TUN and TCP forward wizards wrote psk = \"free\" on Enter and retained an explicit key in a separate L4 test",
-    "TUN client created interface pengutun with 10.20.0.2/24",
-    "Two local tcpfwd processes using free forwarded an HTTP request from port 18080 to 18081 and returned tunnel-test-ok",
-    "Standalone core recovery from a simulated release download",
-    "Runner rejected mismatched installer content and kept both previous files",
-    "run.sh, run-cdn.sh and run-iran.sh verified the bundle using local download fixtures. Alias scripts compared byte-for-byte"
+    "TUN and L4 generated different Base64 PSKs decoding to 32 bytes on blank input",
+    "Explicit L4 PSK preserved",
+    "FakeTCP rejected a short key and accepted a 16-character key",
+    "Back navigation preserved",
+    "All runner hashes match, compressed core matches original"
   ],
-  "limitations": [
-    "No live systemd service restart, production server deployment, cross-host traffic or long-term test",
-    "No end-to-end TUN traffic test. The TUN client ran without a peer.",
-    "The minimal VM lacked some kernel tuning sysctls. No throughput benchmarks performed.",
-    "No live third-party mirror availability or license verification test."
-  ],
-  "previous_report": "https://github.com/theneet0/PenguTunnel/blob/v9.0.6/TESTS.json"
+  "environment": "Git Bash with Python Base64 encoding, simulated service and core checks. Generated TOML parsed with tomllib. No new live network test.",
+  "previous_report": "https://github.com/theneet0/PenguTunnel/blob/v10.0.7/TESTS.json"
 }

@@ -851,20 +851,12 @@ cn_health(){
   done
 }
 cn_psk(){
-  if [[ "$transport" == faketcp ]]; then
-    while :; do
-      wask 'pre-shared key (16+ characters, blank = auto)' ""; (( WIZ_BACK )) && return 0
-      psk="$WIZ_VAL"
-      [[ -z "$psk" || ${#psk} -ge 16 ]] && break
-      err "FakeTCP needs a shared key of at least 16 characters."
-    done
-    [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "Copy the generated key to the other server and keep it private."; echo "   ${W}${psk}${N}"; }
-    return 0
-  fi
-  wask 'pre-shared key (use the same key on both servers)' 'free'
-  (( WIZ_BACK )) && return 0
-  psk="$WIZ_VAL"
-  if [[ "$psk" == free ]]; then warn "The default PSK 'free' is public. Use a unique private key on both peers for production."; fi
+  while :; do
+    wask 'pre-shared key (blank = auto)' ""; (( WIZ_BACK )) && return 0; psk="$WIZ_VAL"
+    if [[ "$transport" != faketcp || -z "$psk" || ${#psk} -ge 16 ]]; then break; fi
+    err "FakeTCP needs a shared key of at least 16 characters."
+  done
+  [[ -n "$psk" ]] || { psk="$(gen_psk)"; warn "Generated a pre-shared key. Copy it to the other server and keep it private."; echo "   ${W}${psk}${N}"; }
 }
 cn_license(){
   [[ "$side" == "2" ]] || { lic_enabled="false"; return 3; }
